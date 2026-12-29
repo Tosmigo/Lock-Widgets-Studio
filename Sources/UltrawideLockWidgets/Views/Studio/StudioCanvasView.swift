@@ -1,56 +1,99 @@
 import AppKit
 import SwiftUI
 
-/// Live 1:1 On-Screen Studio Customize Canvas:
-/// - Zero fixed drawers obstructing widgets! Both **Add Widgets** and **Per-Box Inspector**
-///   live in independent movable `StudioFloatingPanel` windows draggable onto any monitor.
-/// - Auto-dims floating panels (`alpha = 0.18`, click-through) while dragging/resizing any box underneath.
-/// - Uses named canvas coordinate space + local transient `@State` rects for silky 60 FPS drag/resize.
+/// Live 1:1 Multi-Monitor On-Screen Studio Customize Canvas:
+/// - Runs simultaneously on EVERY connected display (`screenName`, `screenFrame`)
+/// - Drag ANY widget freely across monitor bezels using `StudioDragCoordinator` + global `NSEvent.mouseLocation`!
+/// - Source widget stays mounted during cross-screen drag so SwiftUI's DragGesture never cancels,
+///   while destination screens simultaneously render the synchronized live preview as soon as it crosses the bezel!
 struct StudioCanvasView: View {
+    let screenName: String
+    let screenFrame: CGRect
+
     @ObservedObject var store: WidgetStore
     @ObservedObject var screenClearManager: ScreenClearManager
-    let onSwitchDisplay: (String) -> Void
+    @ObservedObject var dragCoordinator: StudioDragCoordinator
+
+    let onFocusDisplay: (String) -> Void
     let onToggleCatalog: () -> Void
     let onToggleInspector: () -> Void
     let onShowInspectorForSelection: () -> Void
     let onDraggingStateChanged: (Bool) -> Void
-    let onDone: () -> Void
+    let onBringStudioFront: () -> Void
+    let onClose: () -> Void
 
     @State private var showGridLines: Bool = false
-    @State private var activeGuideX: CGFloat? = nil
-    @State private var activeGuideY: CGFloat? = nil
 
-    // Transient drag/resize geometry kept strictly local until .onEnded
-    @State private var activeGestureID: UUID? = nil
-    @State private var gestureStartRect: CGRect? = nil
-    @State private var liveOverrideRect: CGRect? = nil
+    // Local transient resize state (stays within the widget's current screen)
+    @State private var activeResizeID: UUID? = nil
+    @State private var resizeStartRect: CGRect? = nil
+    @State private var liveResizeRect: CGRect? = nil
+
+    private var isPrimaryToolbarScreen: Bool {
+        store.studioEditingDisplayName.localizedCaseInsensitiveContains(screenName)
+            || screenName.localizedCaseInsensitiveContains(store.studioEditingDisplayName)
+    }
 
     private var displayWidgets: [WidgetInstance] {
         store.config.activeProfile.widgets
             .filter {
-                $0.displayName.localizedCaseInsensitiveContains(store.studioEditingDisplayName) ||
-                store.studioEditingDisplayName.localizedCaseInsensitiveContains($0.displayName)
+                $0.displayName.localizedCaseInsensitiveContains(screenName) ||
+                screenName.localizedCaseInsensitiveContains($0.displayName)
             }
             .sorted { $0.zIndex < $1.zIndex }
     }
 
+    /// Widget currently being dragged from ANOTHER screen whose live global rect intersects THIS screen!
+    private var incomingDraggedWidget: (widget: WidgetInstance, localRect: CGRect)? {
+        guard let draggedID = dragCoordinator.activeWidgetID,
+              let liveGlobal = dragCoordinator.liveGlobalRect,
+              liveGlobal.intersects(screenFrame),
+              let widget = store.widget(for: draggedID)
+        else { return nil }
+        // Don't double-render on the widget's own source monitor (already rendered in displayWidgets!)
+        let belongsHere = widget.displayName.localizedCaseInsensitiveContains(screenName)
+            || screenName.localizedCaseInsensitiveContains(widget.displayName)
+        guard !belongsHere else { return nil }
+        let localRect = StudioDragMath.globalToLocal(globalRect: liveGlobal, screenFrame: screenFrame)
+        return (widget, localRect)
+    }
+
     private func effectiveRect(for widget: WidgetInstance) -> CGRect {
-        if activeGestureID == widget.id, let override = liveOverrideRect {
-            return override
+        if activeResizeID == widget.id, let r = liveResizeRect {
+            return r
+        }
+        if dragCoordinator.activeWidgetID == widget.id, let liveGlobal = dragCoordinator.liveGlobalRect {
+            return StudioDragMath.globalToLocal(globalRect: liveGlobal, screenFrame: screenFrame)
         }
         return CGRect(x: widget.x, y: widget.y, width: widget.width, height: widget.height)
     }
 
+    private static func currentScreenDescriptors() -> [StudioScreenDescriptor] {
+        NSScreen.screens.map { StudioScreenDescriptor(name: $0.localizedName, frame: $0.frame) }
+    }
+
     var body: some View {
         GeometryReader { geo in
+            let isDropTargetScreen = (dragCoordinator.activeWidgetID != nil && dragCoordinator.hoveredScreenName == screenName)
+
             ZStack(alignment: .topLeading) {
                 // Clickable transparent backdrop
-                (screenClearManager.isScreenCleared ? Color.black.opacity(0.01) : Color.black.opacity(0.16))
+                (screenClearManager.isScreenCleared ? Color.black.opacity(0.01) : Color.black.opacity(0.14))
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
                         store.selectedWidgetID = nil
+                        store.studioEditingDisplayName = screenName
+                        store.studioCanvasSize = screenFrame.size
                     }
+
+                // Subtle glowing border around a monitor while you drag a widget onto it!
+                if isDropTargetScreen && NSScreen.screens.count > 1 {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.cyan.opacity(0.65), lineWidth: 3)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
 
                 // Optional subtle snap-grid overlay
                 if showGridLines && store.config.snapToGrid {
@@ -58,33 +101,45 @@ struct StudioCanvasView: View {
                         .allowsHitTesting(false)
                 }
 
-                // Magnetic alignment guide lines
-                if let gx = activeGuideX {
-                    Path { p in
-                        p.move(to: CGPoint(x: gx, y: 0))
-                        p.addLine(to: CGPoint(x: gx, y: geo.size.height))
+                // Magnetic alignment guide lines (scoped to this monitor!)
+                if dragCoordinator.activeGuideScreenName == screenName {
+                    if let gx = dragCoordinator.activeGuideLocalX {
+                        Path { p in
+                            p.move(to: CGPoint(x: gx, y: 0))
+                            p.addLine(to: CGPoint(x: gx, y: geo.size.height))
+                        }
+                        .stroke(Color.cyan.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        .allowsHitTesting(false)
                     }
-                    .stroke(Color.cyan.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                    .allowsHitTesting(false)
-                }
-                if let gy = activeGuideY {
-                    Path { p in
-                        p.move(to: CGPoint(x: 0, y: gy))
-                        p.addLine(to: CGPoint(x: geo.size.width, y: gy))
+                    if let gy = dragCoordinator.activeGuideLocalY {
+                        Path { p in
+                            p.move(to: CGPoint(x: 0, y: gy))
+                            p.addLine(to: CGPoint(x: geo.size.width, y: gy))
+                        }
+                        .stroke(Color.cyan.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        .allowsHitTesting(false)
                     }
-                    .stroke(Color.cyan.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                    .allowsHitTesting(false)
                 }
 
-                // Interactive Widget Boxes at exact 1:1 coordinates
+                // 1. All widgets belonging to THIS display
                 ForEach(displayWidgets) { widget in
                     editableWidgetBox(widget: widget, canvasSize: geo.size)
                 }
 
-                // Floating Top Studio Toolbar
+                // 2. Live cross-monitor preview when dragging a widget from ANOTHER display onto THIS display!
+                if let incoming = incomingDraggedWidget {
+                    crossMonitorGhostBox(widget: incoming.widget, localRect: incoming.localRect, canvasSize: geo.size)
+                        .allowsHitTesting(false)
+                }
+
+                // 3. Top Toolbar (full toolbar on active display, compact display pill on secondary displays!)
                 HStack {
                     Spacer()
-                    studioToolbar()
+                    if isPrimaryToolbarScreen {
+                        studioToolbar()
+                    } else {
+                        secondaryDisplayPill()
+                    }
                     Spacer()
                 }
                 .padding(.top, 18)
@@ -94,11 +149,38 @@ struct StudioCanvasView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    // MARK: - Editable Widget Box (Canvas-Space Drag & 8-Point Resize)
+    // MARK: - Cross-Monitor Synchronized Live Ghost (Shown on Destination Monitor Mid-Drag)
+
+    private func crossMonitorGhostBox(widget: WidgetInstance, localRect: CGRect, canvasSize: CGSize) -> some View {
+        let w = max(80, localRect.width)
+        let h = max(48, localRect.height)
+        let centerX = localRect.origin.x + w / 2.0
+        let centerY = canvasSize.height - localRect.origin.y - h / 2.0
+        let cornerR = CGFloat(ThemeEngine.resolvedStyle(for: widget, globalTheme: store.config.activeProfile.globalTheme).cornerRadius)
+
+        return ZStack(alignment: .topLeading) {
+            WidgetRenderer(store: store, widgetID: widget.id, isLockScreen: false, isStudioPreview: true, overrideSize: CGSize(width: w, height: h))
+            RoundedRectangle(cornerRadius: cornerR, style: .continuous)
+                .strokeBorder(Color.cyan, lineWidth: 2)
+            Text("Drop on \(screenName) • (\(Int(round(localRect.origin.x))), \(Int(round(localRect.origin.y))))")
+                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(Color.cyan)
+                .clipShape(Capsule())
+                .position(x: w / 2, y: h + 15)
+        }
+        .frame(width: w, height: h)
+        .position(x: centerX, y: centerY)
+    }
+
+    // MARK: - Editable Widget Box (Cross-Screen Drag + 8-Point Resize)
 
     private func editableWidgetBox(widget: WidgetInstance, canvasSize: CGSize) -> some View {
         let rect = effectiveRect(for: widget)
         let isSelected = (store.selectedWidgetID == widget.id)
+        let isBeingDragged = (dragCoordinator.activeWidgetID == widget.id)
         let w = max(80, rect.width)
         let h = max(48, rect.height)
         let centerX = rect.origin.x + w / 2.0
@@ -125,43 +207,42 @@ struct StudioCanvasView: View {
                 }
                 .gesture(
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("studioCanvas"))
-                        .onChanged { value in
+                        .onChanged { _ in
                             guard !widget.isLockedPosition else { return }
-                            if activeGestureID != widget.id || gestureStartRect == nil {
-                                activeGestureID = widget.id
+                            let mouseGlobal = NSEvent.mouseLocation
+                            if dragCoordinator.activeWidgetID != widget.id {
                                 store.selectedWidgetID = widget.id
-                                gestureStartRect = CGRect(x: widget.x, y: widget.y, width: widget.width, height: widget.height)
+                                dragCoordinator.beginDrag(widget: widget, sourceScreenFrame: screenFrame, mouseGlobal: mouseGlobal)
                                 onDraggingStateChanged(true)
                             }
-                            guard let start = gestureStartRect else { return }
-
-                            var nx = start.origin.x + value.translation.width
-                            var ny = start.origin.y - value.translation.height
-
-                            if store.config.snapToGrid {
-                                let step = CGFloat(max(4, store.config.gridSize))
-                                nx = (nx / step).rounded() * step
-                                ny = (ny / step).rounded() * step
-                            }
-
-                            let snapped = applyMagneticGuides(
-                                x: nx, y: ny, w: start.width, h: start.height,
-                                widgetID: widget.id, canvasSize: canvasSize
+                            dragCoordinator.updateDrag(
+                                mouseGlobal: mouseGlobal,
+                                widgetID: widget.id,
+                                allWidgets: store.config.activeProfile.widgets,
+                                screens: Self.currentScreenDescriptors(),
+                                snapToGrid: store.config.snapToGrid,
+                                gridSize: store.config.gridSize
                             )
-                            let maxX = max(0, canvasSize.width - start.width)
-                            let maxY = max(0, canvasSize.height - start.height)
-                            nx = max(0, min(maxX, snapped.x))
-                            ny = max(0, min(maxY, snapped.y))
-
-                            liveOverrideRect = CGRect(x: round(nx), y: round(ny), width: start.width, height: start.height)
                         }
                         .onEnded { _ in
-                            commitLiveRectIfNeeded(for: widget.id)
+                            guard dragCoordinator.activeWidgetID == widget.id else { return }
+                            let screens = Self.currentScreenDescriptors()
+                            if let drop = dragCoordinator.finishDrag(mouseGlobal: NSEvent.mouseLocation, screens: screens) {
+                                store.updateWidget(widget.id, recordUndo: true, relayout: false) {
+                                    $0.displayName = drop.screen.name
+                                    $0.x = Double(drop.localRect.origin.x)
+                                    $0.y = Double(drop.localRect.origin.y)
+                                    $0.width = Double(drop.localRect.width)
+                                    $0.height = Double(drop.localRect.height)
+                                }
+                            } else {
+                                dragCoordinator.cancel()
+                            }
                             onDraggingStateChanged(false)
                         }
                 )
 
-            if isSelected {
+            if isSelected && !isBeingDragged {
                 quickContextBar(widget: widget)
                     .offset(y: -36)
 
@@ -184,6 +265,16 @@ struct StudioCanvasView: View {
                     resizeHandle(widget: widget, corner: .top, canvasSize: canvasSize).position(x: w / 2, y: 0)
                     resizeHandle(widget: widget, corner: .bottom, canvasSize: canvasSize).position(x: w / 2, y: h)
                 }
+            } else if isBeingDragged {
+                let targetLabel = dragCoordinator.hoveredScreenName ?? screenName
+                Text("\(targetLabel) • (\(Int(round(rect.origin.x))), \(Int(round(rect.origin.y))))")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.cyan)
+                    .clipShape(Capsule())
+                    .position(x: w / 2, y: h + 14)
             } else {
                 HStack(spacing: 4) {
                     Text(widget.effectiveTitle)
@@ -211,8 +302,8 @@ struct StudioCanvasView: View {
         .position(x: centerX, y: centerY)
     }
 
-    private func commitLiveRectIfNeeded(for widgetID: UUID) {
-        if activeGestureID == widgetID, let finalRect = liveOverrideRect {
+    private func commitResizeIfNeeded(for widgetID: UUID) {
+        if activeResizeID == widgetID, let finalRect = liveResizeRect {
             store.updateWidget(widgetID, recordUndo: true, relayout: false) {
                 $0.x = Double(round(finalRect.origin.x))
                 $0.y = Double(round(finalRect.origin.y))
@@ -220,11 +311,9 @@ struct StudioCanvasView: View {
                 $0.height = Double(round(finalRect.height))
             }
         }
-        activeGestureID = nil
-        gestureStartRect = nil
-        liveOverrideRect = nil
-        activeGuideX = nil
-        activeGuideY = nil
+        activeResizeID = nil
+        resizeStartRect = nil
+        liveResizeRect = nil
     }
 
     private enum ResizeEdge {
@@ -241,12 +330,12 @@ struct StudioCanvasView: View {
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .named("studioCanvas"))
                     .onChanged { value in
-                        if activeGestureID != widget.id || gestureStartRect == nil {
-                            activeGestureID = widget.id
-                            gestureStartRect = CGRect(x: widget.x, y: widget.y, width: widget.width, height: widget.height)
+                        if activeResizeID != widget.id || resizeStartRect == nil {
+                            activeResizeID = widget.id
+                            resizeStartRect = CGRect(x: widget.x, y: widget.y, width: widget.width, height: widget.height)
                             onDraggingStateChanged(true)
                         }
-                        guard let start = gestureStartRect else { return }
+                        guard let start = resizeStartRect else { return }
                         let minW = widget.kind.minimumSize.width
                         let minH = widget.kind.minimumSize.height
                         let dx = value.translation.width
@@ -299,10 +388,10 @@ struct StudioCanvasView: View {
                         nw = max(minW, min(canvasSize.width - nx, nw))
                         nh = max(minH, min(canvasSize.height - ny, nh))
 
-                        liveOverrideRect = CGRect(x: round(nx), y: round(ny), width: round(nw), height: round(nh))
+                        liveResizeRect = CGRect(x: round(nx), y: round(ny), width: round(nw), height: round(nh))
                     }
                     .onEnded { _ in
-                        commitLiveRectIfNeeded(for: widget.id)
+                        commitResizeIfNeeded(for: widget.id)
                         onDraggingStateChanged(false)
                     }
             )
@@ -359,12 +448,50 @@ struct StudioCanvasView: View {
         .help(help)
     }
 
+    // MARK: - Secondary Monitor Compact Pill (All Monitors Active Simultaneously!)
+
+    private func secondaryDisplayPill() -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "display")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.cyan)
+            Text("\(screenName) (\(Int(screenFrame.width))×\(Int(screenFrame.height)))")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.90))
+            Text("• Drag widgets here freely")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.58))
+            Button("Move Toolbar Here") {
+                onFocusDisplay(screenName)
+            }
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.cyan)
+            .clipShape(Capsule())
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            ZStack {
+                FrostedBackdropView(material: .hudWindow, blendingMode: .behindWindow, alpha: 0.88)
+                Color.black.opacity(0.45)
+            }
+        )
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+    }
+
     // MARK: - Floating Top Studio Toolbar
 
     private func studioToolbar() -> some View {
         HStack(spacing: 8) {
             Button {
-                screenClearManager.setCleared(!screenClearManager.isScreenCleared)
+                screenClearManager.setCleared(!screenClearManager.isScreenCleared, keepStudioInFrontOnRestore: true) {
+                    onBringStudioFront()
+                }
             } label: {
                 Label(screenClearManager.isScreenCleared ? "Restore Apps" : "Clear Screen", systemImage: screenClearManager.isScreenCleared ? "eye.fill" : "sparkles.rectangle.stack")
                     .font(.system(size: 11.5, weight: .bold, design: .rounded))
@@ -375,7 +502,7 @@ struct StudioCanvasView: View {
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help("Temporarily hide all other open apps to inspect widget placement on your wallpaper")
+            .help("Hide ALL open apps to inspect your wallpaper, and cleanly restore them in original order")
 
             Button(action: onToggleCatalog) {
                 Label("Add Widget", systemImage: "plus")
@@ -387,7 +514,6 @@ struct StudioCanvasView: View {
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help("Open movable Add Widgets window (draggable to any monitor)")
 
             Button(action: onToggleInspector) {
                 Label("Inspector", systemImage: "slider.horizontal.3")
@@ -399,24 +525,19 @@ struct StudioCanvasView: View {
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help("Open movable Inspector window (draggable to any monitor)")
 
             Divider().frame(height: 18)
 
             if NSScreen.screens.count > 1 {
-                Menu {
-                    ForEach(NSScreen.screens, id: \.localizedName) { scr in
-                        Button("\(scr.localizedName) (\(Int(scr.frame.width))×\(Int(scr.frame.height)))") {
-                            onSwitchDisplay(scr.localizedName)
-                        }
-                    }
-                } label: {
-                    Label(store.studioEditingDisplayName, systemImage: "display")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
+                HStack(spacing: 4) {
+                    Image(systemName: "rectangle.on.rectangle")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.cyan)
+                    Text("All \(NSScreen.screens.count) Displays Live")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.88))
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .padding(.horizontal, 6)
             }
 
             Menu {
@@ -487,7 +608,7 @@ struct StudioCanvasView: View {
             .disabled(!store.canUndo)
             .help("Undo")
 
-            Button(action: onDone) {
+            Button(action: onClose) {
                 Text("Done")
                     .font(.system(size: 11.5, weight: .bold, design: .rounded))
                     .foregroundStyle(.black)
@@ -509,43 +630,6 @@ struct StudioCanvasView: View {
         .clipShape(Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
-    }
-
-    // MARK: - Magnetic Guides & Snap Grid Helpers
-
-    private func applyMagneticGuides(
-        x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat,
-        widgetID: UUID, canvasSize: CGSize
-    ) -> CGPoint {
-        let threshold: CGFloat = 8
-        var bestX = x
-        var bestY = y
-        var guideX: CGFloat? = nil
-        var guideY: CGFloat? = nil
-
-        var xTargets: [CGFloat] = [28, canvasSize.width - 28, canvasSize.width / 2]
-        var yTargets: [CGFloat] = [28, canvasSize.height - 28, canvasSize.height / 2]
-
-        for other in displayWidgets where other.id != widgetID {
-            xTargets.append(contentsOf: [CGFloat(other.x), CGFloat(other.x + other.width), CGFloat(other.x + other.width / 2)])
-            yTargets.append(contentsOf: [CGFloat(other.y), CGFloat(other.y + other.height), CGFloat(other.y + other.height / 2)])
-        }
-
-        for t in xTargets {
-            if abs(x - t) <= threshold { bestX = t; guideX = t; break }
-            if abs((x + w) - t) <= threshold { bestX = t - w; guideX = t; break }
-            if abs((x + w / 2) - t) <= threshold { bestX = t - w / 2; guideX = t; break }
-        }
-
-        for t in yTargets {
-            if abs(y - t) <= threshold { bestY = t; guideY = canvasSize.height - t; break }
-            if abs((y + h) - t) <= threshold { bestY = t - h; guideY = canvasSize.height - t; break }
-            if abs((y + h / 2) - t) <= threshold { bestY = t - h / 2; guideY = canvasSize.height - t; break }
-        }
-
-        activeGuideX = guideX
-        activeGuideY = guideY
-        return CGPoint(x: bestX, y: bestY)
     }
 
     private func gridOverlay(size: CGSize, step: CGFloat) -> some View {

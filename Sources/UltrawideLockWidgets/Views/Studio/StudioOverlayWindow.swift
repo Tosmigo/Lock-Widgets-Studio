@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Full-display transparent floating window hosting the Live 1:1 On-Screen Studio Customize Canvas.
-/// Works hand-in-hand with independent movable `StudioFloatingPanel`s for Add Widgets & Inspector.
+/// Per-display transparent floating window hosting the Live 1:1 Studio Customize Canvas.
+/// One `StudioOverlayWindow` runs simultaneously on EVERY connected monitor so you can edit
+/// all displays at once and drag widgets directly across monitor edges!
 final class StudioOverlayWindow: NSWindow {
     private let onCloseCallback: () -> Void
 
@@ -10,11 +11,13 @@ final class StudioOverlayWindow: NSWindow {
         screen: NSScreen,
         store: WidgetStore,
         screenClearManager: ScreenClearManager,
-        onSwitchDisplay: @escaping (String) -> Void,
+        dragCoordinator: StudioDragCoordinator,
+        onFocusDisplay: @escaping (String) -> Void,
         onToggleCatalog: @escaping () -> Void,
         onToggleInspector: @escaping () -> Void,
         onShowInspectorForSelection: @escaping () -> Void,
         onDraggingStateChanged: @escaping (Bool) -> Void,
+        onBringStudioFront: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
         self.onCloseCallback = onClose
@@ -36,14 +39,18 @@ final class StudioOverlayWindow: NSWindow {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         let rootView = StudioCanvasView(
+            screenName: screen.localizedName,
+            screenFrame: screen.frame,
             store: store,
             screenClearManager: screenClearManager,
-            onSwitchDisplay: onSwitchDisplay,
+            dragCoordinator: dragCoordinator,
+            onFocusDisplay: onFocusDisplay,
             onToggleCatalog: onToggleCatalog,
             onToggleInspector: onToggleInspector,
             onShowInspectorForSelection: onShowInspectorForSelection,
             onDraggingStateChanged: onDraggingStateChanged,
-            onDone: onClose
+            onBringStudioFront: onBringStudioFront,
+            onClose: onClose
         )
         let hosting = NSHostingView(rootView: rootView)
         hosting.wantsLayer = true

@@ -85,7 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         windowManager.start()
         store.start()
 
-        NSLog("[AppDelegate] Lock Widgets Studio v3.0 started. SkyLight available=%d verifiedLevel=%d space=%d widgets=%d",
+        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.1.1"
+        NSLog("[AppDelegate] Lock Widgets Studio v%@ started. SkyLight available=%d verifiedLevel=%d space=%d widgets=%d",
+              appVer,
               SkyLightOperator.shared.isAvailable ? 1 : 0,
               SkyLightOperator.shared.verifiedLevel,
               SkyLightOperator.shared.spaceID,

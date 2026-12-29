@@ -62,8 +62,12 @@ struct AdaptiveGlassCard<Content: View>: View {
     var onManualRefresh: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
-    @State private var isHovered: Bool = false
+    @State private var isCardHovered: Bool = false
+    @State private var isRefreshHovered: Bool = false
+    @State private var refreshSpinAngle: Double = 0
     @State private var breathePhase: Bool = false
+
+    private var isHovered: Bool { isCardHovered || isRefreshHovered }
 
     var body: some View {
         let clampedTint = max(0.0, min(0.75, style.tintStrength))
@@ -77,7 +81,7 @@ struct AdaptiveGlassCard<Content: View>: View {
             ? max(0.15, min(1.0, style.idleOpacity))
             : 1.0
 
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .top) {
             ZStack {
                 content()
                     .shadow(color: Color.black.opacity(isBorderless ? 0.65 : 0.42), radius: isBorderless ? 4 : 2, x: 0, y: 1)
@@ -101,20 +105,39 @@ struct AdaptiveGlassCard<Content: View>: View {
             .background(backgroundLayer(clampedTint: clampedTint, clampedAlpha: clampedAlpha, radius: radius))
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(borderLayer(radius: radius))
+            .onHover { hovering in
+                if !isLockScreen && !isStudioPreview {
+                    isCardHovered = hovering
+                }
+            }
 
-            // Subtle Hover-Only Refresh Button on Desktop (never visible on Lock Screen or Studio Preview)
+            // Subtle Hover-Only Refresh Pill centered on the OUTER top border rim (inside the 12pt panel halo)
+            // so it NEVER covers top-right widget buttons (Bambu camera/light, Ollama clear, AI badges, etc.)!
             if !isLockScreen && !isStudioPreview && isHovered, let onManualRefresh {
-                Button(action: onManualRefresh) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 22, height: 22)
-                        .background(Color.black.opacity(0.50))
-                        .clipShape(Circle())
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+                Button {
+                    withAnimation(.easeInOut(duration: 0.45)) { refreshSpinAngle += 360 }
+                    onManualRefresh()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .rotationEffect(.degrees(refreshSpinAngle))
+                        Text("Refresh")
+                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.76))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(palette.highlight.opacity(0.45), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
                 }
                 .buttonStyle(.plain)
-                .padding(7)
+                .offset(y: -10)
+                .onHover { hovering in
+                    isRefreshHovered = hovering
+                }
                 .help("Refresh Widget Now")
                 .transition(.opacity)
             }
@@ -126,10 +149,14 @@ struct AdaptiveGlassCard<Content: View>: View {
             y: style.outerGlowOpacity > 0.05 ? 0 : 4
         )
         .opacity(effectiveCardOpacity)
-        .animation(.easeInOut(duration: 0.22), value: isHovered)
-        .onHover { hovering in
-            if !isLockScreen && !isStudioPreview {
-                isHovered = hovering
+        .animation(.easeInOut(duration: 0.20), value: isHovered)
+        .contextMenu {
+            if !isLockScreen && !isStudioPreview, let onManualRefresh {
+                Button {
+                    onManualRefresh()
+                } label: {
+                    Label("Refresh Widget Now", systemImage: "arrow.clockwise")
+                }
             }
         }
         .onAppear {

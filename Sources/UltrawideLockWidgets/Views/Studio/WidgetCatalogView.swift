@@ -110,15 +110,32 @@ struct WidgetCatalogView: View {
             }
 
             HStack {
-                Toggle("Keep open after adding", isOn: $keepOpenAfterAdd)
+                Toggle("Keep open", isOn: $keepOpenAfterAdd)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.white.opacity(0.75))
                     .controlSize(.small)
                 Spacer()
-                Text("Target: \(store.studioEditingDisplayName)")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .lineLimit(1)
+                if NSScreen.screens.count > 1 {
+                    Menu {
+                        ForEach(NSScreen.screens, id: \.localizedName) { scr in
+                            Button("\(scr.localizedName) (\(Int(scr.frame.width))×\(Int(scr.frame.height)))") {
+                                store.studioEditingDisplayName = scr.localizedName
+                                store.studioCanvasSize = scr.frame.size
+                            }
+                        }
+                    } label: {
+                        Label(store.studioEditingDisplayName, systemImage: "display")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.cyan)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                } else {
+                    Text("Target: \(store.studioEditingDisplayName)")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.horizontal, 14)

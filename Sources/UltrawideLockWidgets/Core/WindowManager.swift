@@ -83,17 +83,18 @@ final class WidgetPanel: NSPanel {
 }
 
 /// Manages independent Desktop and SkyLight Level-400 panels for every `WidgetInstance`
-/// across all connected displays, plus seamless transition into and out of Live Studio Mode
-/// with independent, movable, multi-monitor floating Catalog & Inspector panels.
+/// across ALL connected displays, plus Simultaneous Multi-Monitor Studio Mode with
+/// cross-monitor widget dragging and movable floating Catalog & Inspector panels.
 @MainActor
 final class WindowManager {
     private let store: WidgetStore
     private let lockMonitor: LockStateMonitor
     let screenClearManager = ScreenClearManager()
+    let studioDragCoordinator = StudioDragCoordinator()
 
     private var desktopPanels: [UUID: WidgetPanel] = [:]
     private var lockPanels: [UUID: WidgetPanel] = [:]
-    private var studioWindow: StudioOverlayWindow?
+    private var studioWindows: [String: StudioOverlayWindow] = [:]
     private var catalogPanel: StudioFloatingPanel?
     private var inspectorPanel: StudioFloatingPanel?
 
@@ -123,7 +124,7 @@ final class WindowManager {
             guard let strongSelf = self else { return }
             Task { @MainActor in
                 strongSelf.syncAllPanels()
-                strongSelf.repositionStudioOverlayIfActive()
+                strongSelf.rebuildStudioOverlaysIfActive()
             }
         }
 
@@ -154,67 +155,101 @@ final class WindowManager {
         syncAllPanels()
     }
 
-    // MARK: - Studio Mode Lifecycle & Movable Multi-Monitor Floating Panels
+    // MARK: - Simultaneous Multi-Monitor Studio Mode Lifecycle
 
     func enterStudioMode(displayName: String? = nil) {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
 
         let targetName = displayName ?? store.studioEditingDisplayName
-        let chosenScreen = resolveScreen(matching: targetName) ?? resolveScreen(matching: "LG ULTRAWIDE") ?? screens[0]
-        store.studioEditingDisplayName = chosenScreen.localizedName
-        store.studioCanvasSize = chosenScreen.frame.size
+        let primaryScreen = resolveScreen(matching: targetName) ?? resolveScreen(matching: "LG ULTRAWIDE") ?? screens[0]
+        store.studioEditingDisplayName = primaryScreen.localizedName
+        store.studioCanvasSize = primaryScreen.frame.size
         store.isStudioModeActive = true
         store.previewLockLayer = false
 
-        // Hide live panels while editing so the 1:1 Studio Canvas is the sole interactive surface.
+        // Hide live panels while editing so all connected screens become live 1:1 Studio Canvases simultaneously.
         hideAllLivePanels()
+
+        // Create/update one StudioOverlayWindow per connected display so you can edit ALL screens at once
+        // and drag widgets seamlessly across monitor boundaries!
+        syncStudioOverlayWindows(screens: screens)
+
+        bringAllStudioWindowsFront(focusScreenName: primaryScreen.localizedName)
 
         if store.config.clearScreenByDefaultInStudio {
             screenClearManager.clearScreen()
         }
-
-        if let existing = studioWindow {
-            existing.setFrame(chosenScreen.frame, display: true)
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-
-        let overlay = StudioOverlayWindow(
-            screen: chosenScreen,
-            store: store,
-            screenClearManager: screenClearManager,
-            onSwitchDisplay: { [weak self] nextScreenName in
-                self?.switchStudioDisplay(to: nextScreenName)
-            },
-            onToggleCatalog: { [weak self] in
-                self?.toggleStudioCatalog()
-            },
-            onToggleInspector: { [weak self] in
-                self?.toggleStudioInspector()
-            },
-            onShowInspectorForSelection: { [weak self] in
-                self?.showStudioInspector()
-            },
-            onDraggingStateChanged: { [weak self] isDragging in
-                self?.setStudioPanelsDragDimmed(isDragging)
-            },
-            onClose: { [weak self] in
-                self?.exitStudioMode()
-            }
-        )
-        studioWindow = overlay
-        overlay.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
-    func switchStudioDisplay(to displayName: String) {
+    func focusStudioDisplay(_ displayName: String) {
         guard let screen = resolveScreen(matching: displayName) else { return }
         store.studioEditingDisplayName = screen.localizedName
         store.studioCanvasSize = screen.frame.size
-        store.selectedWidgetID = nil
-        studioWindow?.setFrame(screen.frame, display: true)
+        studioWindows[screen.localizedName]?.makeKeyAndOrderFront(nil)
+    }
+
+    private func syncStudioOverlayWindows(screens: [NSScreen]) {
+        let validNames = Set(screens.map(\.localizedName))
+        for (name, win) in studioWindows where !validNames.contains(name) {
+            win.orderOut(nil)
+            studioWindows.removeValue(forKey: name)
+        }
+
+        for screen in screens {
+            let name = screen.localizedName
+            if let existing = studioWindows[name] {
+                existing.setFrame(screen.frame, display: true)
+            } else {
+                let overlay = StudioOverlayWindow(
+                    screen: screen,
+                    store: store,
+                    screenClearManager: screenClearManager,
+                    dragCoordinator: studioDragCoordinator,
+                    onFocusDisplay: { [weak self] nextScreenName in
+                        self?.focusStudioDisplay(nextScreenName)
+                    },
+                    onToggleCatalog: { [weak self] in
+                        self?.toggleStudioCatalog()
+                    },
+                    onToggleInspector: { [weak self] in
+                        self?.toggleStudioInspector()
+                    },
+                    onShowInspectorForSelection: { [weak self] in
+                        self?.showStudioInspector()
+                    },
+                    onDraggingStateChanged: { [weak self] isDragging in
+                        self?.setStudioPanelsDragDimmed(isDragging)
+                    },
+                    onBringStudioFront: { [weak self] in
+                        guard let self else { return }
+                        self.bringAllStudioWindowsFront(focusScreenName: self.store.studioEditingDisplayName)
+                    },
+                    onClose: { [weak self] in
+                        self?.exitStudioMode()
+                    }
+                )
+                studioWindows[name] = overlay
+            }
+        }
+    }
+
+    func bringAllStudioWindowsFront(focusScreenName: String? = nil) {
+        guard store.isStudioModeActive else { return }
+        for (name, win) in studioWindows {
+            if name == focusScreenName {
+                win.makeKeyAndOrderFront(nil)
+            } else {
+                win.orderFrontRegardless()
+            }
+        }
+        if let cp = catalogPanel, store.isCatalogPanelVisible {
+            cp.orderFrontRegardless()
+        }
+        if let ip = inspectorPanel, store.isInspectorPanelVisible {
+            ip.orderFrontRegardless()
+        }
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func toggleStudioCatalog() {
@@ -349,6 +384,7 @@ final class WindowManager {
     }
 
     func exitStudioMode() {
+        studioDragCoordinator.cancel()
         store.isStudioModeActive = false
         store.selectedWidgetID = nil
         store.isCatalogPanelVisible = false
@@ -359,19 +395,26 @@ final class WindowManager {
         inspectorPanel?.orderOut(nil)
         inspectorPanel = nil
 
-        studioWindow?.orderOut(nil)
-        studioWindow = nil
-        screenClearManager.restoreApps()
+        for win in studioWindows.values {
+            win.orderOut(nil)
+        }
+        studioWindows.removeAll()
+
+        // Restore all hidden apps cleanly in exact back-to-front Z-order (leaving user's frontmost app active!)
+        screenClearManager.restoreApps(keepStudioInFront: false, shouldRevertActivationPolicy: true)
         syncAllPanels()
     }
 
-    private func repositionStudioOverlayIfActive() {
-        guard store.isStudioModeActive, let overlay = studioWindow else { return }
-        if let screen = resolveScreen(matching: store.studioEditingDisplayName) ?? NSScreen.screens.first {
-            store.studioEditingDisplayName = screen.localizedName
-            store.studioCanvasSize = screen.frame.size
-            overlay.setFrame(screen.frame, display: true)
+    private func rebuildStudioOverlaysIfActive() {
+        guard store.isStudioModeActive else { return }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        if resolveScreen(matching: store.studioEditingDisplayName) == nil {
+            store.studioEditingDisplayName = screens[0].localizedName
+            store.studioCanvasSize = screens[0].frame.size
         }
+        syncStudioOverlayWindows(screens: screens)
+        bringAllStudioWindowsFront(focusScreenName: store.studioEditingDisplayName)
     }
 
     // MARK: - Live Per-Widget Panel Sync
@@ -408,7 +451,7 @@ final class WindowManager {
 
         if store.isStudioModeActive {
             hideAllLivePanels()
-            store.activeLayerDescription = "Studio Customize Mode"
+            store.activeLayerDescription = "Studio Customize Mode (\(screens.count) display\(screens.count == 1 ? "" : "s"))"
             return
         }
 

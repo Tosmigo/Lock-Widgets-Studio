@@ -24,7 +24,14 @@ struct StudioInspectorView: View {
     }
 
     private var canvasSize: CGSize {
-        store.studioCanvasSize
+        if let w = selectedWidget,
+           let matched = NSScreen.screens.first(where: {
+               $0.localizedName.localizedCaseInsensitiveContains(w.displayName)
+                   || w.displayName.localizedCaseInsensitiveContains($0.localizedName)
+           }) {
+            return matched.frame.size
+        }
+        return store.studioCanvasSize
     }
 
     var body: some View {

@@ -308,6 +308,55 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertNil(SpotifyWebAPIAuth.normalizedSpotifyURI("invalid"))
     }
 
+    func testScreenClearRestoreOrderPreservesFrontmostAndBackToFrontZOrder() {
+        // Front-to-back on screen: Chrome (100), VSCode (200), Spotify (300)
+        // Plus background regular app Slack (400)
+        let order = ScreenClearManager.buildRestoreOrderBackToFront(
+            visibleFrontToBack: [100, 200, 300],
+            allHidden: [100, 200, 300, 400],
+            previousFrontmost: 100
+        )
+        // Deepest visible app first (300), then 200, then background 400, ending with previousFrontmost (100) on top!
+        XCTAssertEqual(order.first, 300)
+        XCTAssertEqual(order.last, 100)
+        XCTAssertEqual(Set(order), Set([100, 200, 300, 400]))
+    }
+
+    func testMultiMonitorCrossScreenDragGeometryAndClamping() {
+        let lg = StudioScreenDescriptor(name: "LG ULTRAWIDE", frame: CGRect(x: -2560, y: 0, width: 2560, height: 1080))
+        let mbp = StudioScreenDescriptor(name: "Built-in Retina Display", frame: CGRect(x: 0, y: 0, width: 1680, height: 1050))
+        let screens = [lg, mbp]
+
+        // Start on LG ULTRAWIDE at local (2200, 100) -> global (-360, 100)
+        let startGlobal = StudioDragMath.localToGlobal(
+            localRect: CGRect(x: 2200, y: 100, width: 380, height: 180),
+            screenFrame: lg.frame
+        )
+        XCTAssertEqual(startGlobal.origin.x, -360)
+        XCTAssertEqual(startGlobal.origin.y, 100)
+
+        // Drag right across bezel onto MacBook at global (200, 150) with mouse at (320, 220)
+        let dropRect = CGRect(x: 200, y: 150, width: 380, height: 180)
+        let resolved = StudioDragMath.resolveDrop(
+            globalRect: dropRect,
+            mouseGlobal: CGPoint(x: 320, y: 220),
+            screens: screens
+        )
+        XCTAssertEqual(resolved?.screen.name, "Built-in Retina Display")
+        XCTAssertEqual(resolved?.localRect.origin.x, 200)
+        XCTAssertEqual(resolved?.localRect.origin.y, 150)
+
+        // Drag back onto LG ULTRAWIDE near left edge (partially offscreen) -> clamped neatly to x = 0
+        let edgeDrop = StudioDragMath.resolveDrop(
+            globalRect: CGRect(x: -2620, y: 980, width: 380, height: 180),
+            mouseGlobal: CGPoint(x: -2500, y: 1020),
+            screens: screens
+        )
+        XCTAssertEqual(edgeDrop?.screen.name, "LG ULTRAWIDE")
+        XCTAssertEqual(edgeDrop?.localRect.origin.x, 0)
+        XCTAssertEqual(edgeDrop?.localRect.origin.y, 900) // 1080 - 180
+    }
+
     func testAutoUpdaterSemverAndGitHubReleaseParsing() {
         let v300 = SemanticVersion(parsing: "v3.0.0")!
         let v310 = SemanticVersion(parsing: "3.1.0")!

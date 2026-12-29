@@ -28,15 +28,28 @@ struct WidgetRenderer: View {
                 isLockScreen: isLockScreen,
                 isStudioPreview: isStudioPreview,
                 isActiveHighlight: isWidgetCurrentlyActive(instance),
-                onManualRefresh: {
-                    Task { await store.refreshProvider(for: instance) }
-                }
+                onManualRefresh: Self.supportsFloatingRefreshPill(instance.kind)
+                    ? { Task { await store.refreshProvider(for: instance) } }
+                    : nil
             ) {
                 widgetContent(for: instance, style: style, palette: palette)
             }
             .frame(width: targetW, height: targetH)
             .padding(isStudioPreview ? 0 : 12)
             .environment(\.colorScheme, .dark)
+        }
+    }
+
+    /// Only show the floating top-rim Refresh pill on widgets that fetch refreshable data
+    /// and do NOT already provide their own built-in header refresh button (e.g. Ollama, CustomCommand).
+    private static func supportsFloatingRefreshPill(_ kind: WidgetKind) -> Bool {
+        switch kind {
+        case .clock, .pomodoro, .caffeine, .quickLauncher, .miniCalendar, .scratchpad,
+             .multiCountdown, .quotesBanner, .worldClocks, .systemStats, .todoCountdown,
+             .htmlEmbed, .webhookReceiver, .ollamaChat, .customCommand:
+            return false
+        default:
+            return true
         }
     }
 

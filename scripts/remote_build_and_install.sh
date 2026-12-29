@@ -13,7 +13,7 @@ REMOTE_TMP="ulw_build_tmp"
 BIN_NAME="UltrawideLockWidgets"
 
 APP_DISPLAY_NAME="Lock Widgets Studio"
-APP_VERSION="${APP_VERSION:-3.1.0}"
+APP_VERSION="${APP_VERSION:-3.1.1}"
 BUNDLE_ID="com.oscar.ultrawidelockwidgets"
 INSTALL_DIR="$HOME/Applications"
 APP_BUNDLE="$INSTALL_DIR/$APP_DISPLAY_NAME.app"
