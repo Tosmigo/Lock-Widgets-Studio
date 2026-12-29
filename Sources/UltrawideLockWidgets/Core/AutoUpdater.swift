@@ -64,10 +64,10 @@ public enum AutoUpdateState: Equatable {
 /// (`https://github.com/Tosmigo/Lock-Widgets-Studio/releases`).
 @MainActor
 public final class AutoUpdater: ObservableObject {
-    public static let githubRepo = "Tosmigo/Lock-Widgets-Studio"
-    public static let repoWebURL = "https://github.com/Tosmigo/Lock-Widgets-Studio"
-    public static let releasesWebURL = "https://github.com/Tosmigo/Lock-Widgets-Studio/releases"
-    public static let latestReleaseAPIURL = "https://api.github.com/repos/Tosmigo/Lock-Widgets-Studio/releases/latest"
+    nonisolated public static let githubRepo = "Tosmigo/Lock-Widgets-Studio"
+    nonisolated public static let repoWebURL = "https://github.com/Tosmigo/Lock-Widgets-Studio"
+    nonisolated public static let releasesWebURL = "https://github.com/Tosmigo/Lock-Widgets-Studio/releases"
+    nonisolated public static let latestReleaseAPIURL = "https://api.github.com/repos/Tosmigo/Lock-Widgets-Studio/releases/latest"
 
     @Published public var state: AutoUpdateState = .idle
     @Published public var latestRelease: GitHubReleaseInfo? = nil
@@ -125,7 +125,7 @@ public final class AutoUpdater: ObservableObject {
         periodicTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
             guard let strongSelf = self else { return }
             Task { @MainActor in
-                let p = strongSelf.prefsProvider?() ?? (true, false, "")
+                let p = strongSelf.prefsProvider?() ?? (autoCheck: true, autoInstall: false, skippedVersion: "")
                 if p.autoCheck {
                     await strongSelf.checkForUpdates(userInitiated: false, autoInstallIfAllowed: p.autoInstall, skippedVersion: p.skippedVersion)
                 }
