@@ -1,0 +1,124 @@
+name: Build & Publish macOS Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v3.1.0)'
+        required: true
+        default: 'v3.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Universal macOS App & Publish Release
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Swift unit tests
+        run: swift test
+
+      - name: Build Apple Silicon (arm64) & Intel (x86_64) release binaries
+        run: |
+          swift build -c release --arch arm64
+          swift build -c release --arch x86_64
+          ARM_BIN="$(swift build -c release --arch arm64 --show-bin-path)/UltrawideLockWidgets"
+          X64_BIN="$(swift build -c release --arch x86_64 --show-bin-path)/UltrawideLockWidgets"
+          mkdir -p dist
+          lipo -create -output dist/UniversalBinary "$ARM_BIN" "$X64_BIN"
+          lipo -info dist/UniversalBinary
+
+      - name: Package Lock Widgets Studio.app & SHA256SUMS
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          TAG="${{ steps.ver.outputs.tag }}"
+          APP_BUNDLE="dist/Lock Widgets Studio.app"
+          ZIP_NAME="Lock-Widgets-Studio-${TAG}-macOS-Universal.zip"
+
+          mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+          cp dist/UniversalBinary "$APP_BUNDLE/Contents/MacOS/Lock Widgets Studio"
+          chmod +x "$APP_BUNDLE/Contents/MacOS/Lock Widgets Studio"
+          cp Resources/AppIcon.icns "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+          cp Resources/Logo.png "$APP_BUNDLE/Contents/Resources/Logo.png"
+
+          cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleDevelopmentRegion</key>
+              <string>en</string>
+              <key>CFBundleExecutable</key>
+              <string>Lock Widgets Studio</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.oscar.ultrawidelockwidgets</string>
+              <key>CFBundleInfoDictionaryVersion</key>
+              <string>6.0</string>
+              <key>CFBundleName</key>
+              <string>Lock Widgets Studio</string>
+              <key>CFBundleDisplayName</key>
+              <string>Lock Widgets Studio</string>
+              <key>CFBundleIconFile</key>
+              <string>AppIcon</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${VERSION}</string>
+              <key>CFBundleVersion</key>
+              <string>${VERSION}</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>13.0</string>
+              <key>LSUIElement</key>
+              <true/>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+              <key>NSAppleEventsUsageDescription</key>
+              <string>Lock Widgets Studio communicates with Spotify and Apple Music to display active tracks, album art colors, seek scrubbing, and playback controls.</string>
+              <key>NSBluetoothAlwaysUsageDescription</key>
+              <string>Lock Widgets Studio reads connected Bluetooth peripheral names and battery levels for the Deep Hardware widget.</string>
+              <key>NSCalendarsUsageDescription</key>
+              <string>Lock Widgets Studio displays your upcoming iCloud, Google, and Outlook events inside Calendar widgets.</string>
+              <key>NSRemindersUsageDescription</key>
+              <string>Lock Widgets Studio displays and lets you check off tasks in the Apple Reminders widget.</string>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - "$APP_BUNDLE"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "dist/${ZIP_NAME}"
+          (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          ZIP_NAME="Lock-Widgets-Studio-${TAG}-macOS-Universal.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/${ZIP_NAME}" "dist/SHA256SUMS.txt" --clobber
+          else
+            gh release create "$TAG" "dist/${ZIP_NAME}" "dist/SHA256SUMS.txt" \
+              --title "Lock Widgets Studio ${TAG}" \
+              --generate-notes
+          fi

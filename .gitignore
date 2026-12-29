@@ -1,0 +1,27 @@
+# Swift / Xcode
+.build/
+.swiftpm/
+Package.resolved
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+
+# Build & Release Artifacts
+dist/
+*.app/
+*.dmg
+*.zip
+SHA256SUMS.txt
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Local Logs & Private Configs (Never commit secrets!)
+*.log
+*.env
+.env*
+config.json
+config.backup*.json

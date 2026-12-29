@@ -1,0 +1,3 @@
+import UltrawideStudioKit
+
+UltrawideStudioEntry.run()
