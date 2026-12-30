@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - 6. Deep Hardware & Bluetooth Batteries Widget
 
 struct DeepHardwareWidgetView: View {
-    @ObservedObject var store: WidgetStore
+    @ObservedObject var hardwareStore: DeepHardwareStore
     let instance: WidgetInstance
     let style: BoxStyle
     let palette: DominantColorExtractor.AdaptivePalette
@@ -13,7 +13,7 @@ struct DeepHardwareWidgetView: View {
     private var textColor: Color { Color(hex: style.textColorHex) }
 
     var body: some View {
-        let hw = store.deepHardware
+        let hw = hardwareStore.snapshot
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -220,7 +220,8 @@ struct PomodoroWidgetView: View {
 // MARK: - 8. Network, Tailscale, VPN & Live Ping Widget
 
 struct NetworkMonitorWidgetView: View {
-    @ObservedObject var store: WidgetStore
+    @ObservedObject var netStore: NetworkMonitorStore
+    @ObservedObject var statsStore: SystemStatsStore
     let instance: WidgetInstance
     let style: BoxStyle
     let palette: DominantColorExtractor.AdaptivePalette
@@ -230,8 +231,8 @@ struct NetworkMonitorWidgetView: View {
     private var textColor: Color { Color(hex: style.textColorHex) }
 
     var body: some View {
-        let net = store.networkMonitor
-        let sys = store.systemStats
+        let net = netStore.snapshot
+        let sys = statsStore.snapshot
 
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {

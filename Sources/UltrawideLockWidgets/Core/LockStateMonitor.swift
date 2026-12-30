@@ -105,8 +105,8 @@ final class LockStateMonitor: ObservableObject {
     }
 
     private func startSafetyPoller() {
-        // Lightweight fallback poll every 2s so we can never drift out of sync with actual lock state.
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        // Lightweight fallback poll every 5s (with 1s coalescing tolerance) since DistributedNotifications already deliver lock/unlock instantly.
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
             guard let strongSelf = self else { return }
             Task { @MainActor in
                 let actualLocked = Self.querySessionLocked()
@@ -115,6 +115,9 @@ final class LockStateMonitor: ObservableObject {
                 }
             }
         }
+        timer.tolerance = 1.0
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
     }
 
     private func updateState(locked: Bool?, saver: Bool?, reason: String) {

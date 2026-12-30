@@ -429,19 +429,10 @@ final class WindowManager {
 
         let screens = NSScreen.screens
         let activeWidgets = store.config.activeProfile.widgets.sorted { $0.zIndex < $1.zIndex }
-        let activeIDs = Set(activeWidgets.map(\.id))
+        let useLockLayer = lockMonitor.shouldShowLockLayer || store.previewLockLayer
 
-        for (id, panel) in desktopPanels where !activeIDs.contains(id) {
-            panel.orderOut(nil)
-            panel.close()
-            desktopPanels.removeValue(forKey: id)
-        }
-        for (id, panel) in lockPanels where !activeIDs.contains(id) {
-            panel.orderOut(nil)
-            SkyLightOperator.shared.forgetWindow(panel)
-            panel.close()
-            lockPanels.removeValue(forKey: id)
-        }
+        store.isActuallyScreenLocked = lockMonitor.isLocked
+        store.setActiveLayer(isLockLayer: useLockLayer)
 
         let lgScreen = resolveScreen(matching: "LG ULTRAWIDE")
         let anyMatched = activeWidgets.contains { resolveScreen(matching: $0.displayName) != nil }
@@ -449,7 +440,7 @@ final class WindowManager {
         if let lg = lgScreen {
             store.connectedDisplaySummary = "\(lg.localizedName) (\(Int(lg.frame.width))×\(Int(lg.frame.height)))"
         } else if let first = screens.first {
-            store.connectedDisplaySummary = "\(first.localizedName) (LG unplugged)"
+            store.connectedDisplaySummary = "\(first.localizedName)"
         } else {
             store.connectedDisplaySummary = "No displays"
         }
@@ -460,17 +451,48 @@ final class WindowManager {
             return
         }
 
-        store.isActuallyScreenLocked = lockMonitor.isLocked
-        let useLockLayer = lockMonitor.shouldShowLockLayer || store.previewLockLayer
+        // Single-Active-Layer Architecture:
+        // NEVER mount hidden Lock panels while Unlocked (or Desktop panels while Locked)!
+        // Tears down inactive layer panels completely so ZERO hidden NSVisualEffectViews or
+        // TimelineViews burn WindowServer / GPU / CPU in the background.
+        if useLockLayer {
+            tearDownDesktopPanels()
+        } else {
+            tearDownLockPanels()
+        }
+
+        let desiredIDs = Set(activeWidgets.compactMap { w -> UUID? in
+            let shouldShow = WidgetLayerPolicy.shouldMount(
+                visibility: w.visibility,
+                forLockLayer: useLockLayer,
+                isLockLayerActive: useLockLayer,
+                showOnDesktopWhenUnlocked: store.config.showOnDesktopWhenUnlocked
+            )
+            return (shouldShow && resolveScreen(matching: w.displayName) != nil) ? w.id : nil
+        })
+
+        if useLockLayer {
+            for (id, panel) in lockPanels where !desiredIDs.contains(id) {
+                panel.orderOut(nil)
+                SkyLightOperator.shared.forgetWindow(panel)
+                panel.contentView = nil
+                panel.close()
+                lockPanels.removeValue(forKey: id)
+            }
+        } else {
+            for (id, panel) in desktopPanels where !desiredIDs.contains(id) {
+                panel.orderOut(nil)
+                panel.contentView = nil
+                panel.close()
+                desktopPanels.removeValue(forKey: id)
+            }
+        }
+
         var visibleLockCount = 0
         var visibleDesktopCount = 0
 
-        for widget in activeWidgets {
-            guard let screen = resolveScreen(matching: widget.displayName) else {
-                desktopPanels[widget.id]?.orderOut(nil)
-                lockPanels[widget.id]?.orderOut(nil)
-                continue
-            }
+        for widget in activeWidgets where desiredIDs.contains(widget.id) {
+            guard let screen = resolveScreen(matching: widget.displayName) else { continue }
 
             let halo: CGFloat = 12
             let frame = NSRect(
@@ -480,43 +502,33 @@ final class WindowManager {
                 height: round(widget.height + halo * 2)
             )
 
-            let desktop = ensurePanel(for: widget, role: .desktop, initialFrame: frame)
-            let lock = ensurePanel(for: widget, role: .lockScreenSkyLight400, initialFrame: frame)
-
-            desktop.ignoresMouseEvents = widget.clickThrough
-            desktop.allowsDesktopKeyboardFocus = widget.kind.supportsDesktopKeyboardInput && !widget.clickThrough
-            desktop.setFrame(frame, display: true)
-
-            let needsLockPrivacyInput = (widget.kind == .privacyMode) && store.privacyModeManager.showLockScreenPasswordPrompt && !widget.clickThrough
-            lock.ignoresMouseEvents = widget.clickThrough
-            lock.allowsDesktopKeyboardFocus = false
-            lock.allowsLockScreenKeyboardFocus = needsLockPrivacyInput
-            lock.setFrame(frame, display: true)
-
             if useLockLayer {
-                desktop.orderOut(nil)
-                let showOnLock = (widget.visibility == .both || widget.visibility == .lockScreenOnly)
-                if showOnLock {
-                    SkyLightOperator.shared.ensureDelegated(lock)
-                    if needsLockPrivacyInput {
-                        lock.makeKeyAndOrderFront(nil)
-                    } else {
-                        lock.orderFrontRegardless()
-                    }
-                    visibleLockCount += 1
-                } else {
-                    lock.orderOut(nil)
+                let lock = ensurePanel(for: widget, role: .lockScreenSkyLight400, initialFrame: frame)
+                let needsLockPrivacyInput = (widget.kind == .privacyMode) && store.privacyModeManager.showLockScreenPasswordPrompt && !widget.clickThrough
+                if lock.ignoresMouseEvents != widget.clickThrough { lock.ignoresMouseEvents = widget.clickThrough }
+                lock.allowsDesktopKeyboardFocus = false
+                lock.allowsLockScreenKeyboardFocus = needsLockPrivacyInput
+                if !lock.frame.equalTo(frame) {
+                    lock.setFrame(frame, display: true)
                 }
+                SkyLightOperator.shared.ensureDelegated(lock)
+                if needsLockPrivacyInput {
+                    lock.makeKeyAndOrderFront(nil)
+                } else if !lock.isVisible {
+                    lock.orderFrontRegardless()
+                }
+                visibleLockCount += 1
             } else {
-                lock.orderOut(nil)
-                let showOnDesktop = store.config.showOnDesktopWhenUnlocked &&
-                    (widget.visibility == .both || widget.visibility == .desktopOnly)
-                if showOnDesktop {
-                    desktop.orderFrontRegardless()
-                    visibleDesktopCount += 1
-                } else {
-                    desktop.orderOut(nil)
+                let desktop = ensurePanel(for: widget, role: .desktop, initialFrame: frame)
+                if desktop.ignoresMouseEvents != widget.clickThrough { desktop.ignoresMouseEvents = widget.clickThrough }
+                desktop.allowsDesktopKeyboardFocus = widget.kind.supportsDesktopKeyboardInput && !widget.clickThrough
+                if !desktop.frame.equalTo(frame) {
+                    desktop.setFrame(frame, display: true)
                 }
+                if !desktop.isVisible {
+                    desktop.orderFrontRegardless()
+                }
+                visibleDesktopCount += 1
             }
         }
 
@@ -581,9 +593,30 @@ final class WindowManager {
         return NSScreen.screens.first { $0.localizedName.localizedCaseInsensitiveContains(trimmed) }
     }
 
+    private func tearDownDesktopPanels() {
+        guard !desktopPanels.isEmpty else { return }
+        for panel in desktopPanels.values {
+            panel.orderOut(nil)
+            panel.contentView = nil
+            panel.close()
+        }
+        desktopPanels.removeAll()
+    }
+
+    private func tearDownLockPanels() {
+        guard !lockPanels.isEmpty else { return }
+        for panel in lockPanels.values {
+            panel.orderOut(nil)
+            SkyLightOperator.shared.forgetWindow(panel)
+            panel.contentView = nil
+            panel.close()
+        }
+        lockPanels.removeAll()
+    }
+
     func hideAllLivePanels() {
-        for panel in desktopPanels.values { panel.orderOut(nil) }
-        for panel in lockPanels.values { panel.orderOut(nil) }
+        tearDownDesktopPanels()
+        tearDownLockPanels()
         SkyLightOperator.shared.hideSpace()
     }
 

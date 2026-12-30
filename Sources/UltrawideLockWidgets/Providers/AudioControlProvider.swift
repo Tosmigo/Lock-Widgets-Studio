@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 
@@ -7,7 +8,9 @@ struct AudioOutputDevice: Identifiable, Equatable {
     let isDefault: Bool
 }
 
-/// CoreAudio system volume, mute, and output-device switcher (Built-in Speakers, Focusrite, AirPods, HDMI, etc.).
+/// Event-driven CoreAudio system volume, mute, and output-device switcher.
+/// Uses native CoreAudio property listener blocks (`AudioObjectAddPropertyListenerBlock`)
+/// instead of 2-second polling, and uses in-process `NSAppleScript` fallback (zero `osascript` spawns!).
 @MainActor
 final class AudioControlProvider: ObservableObject {
     @Published var volume: Float = 0.5
@@ -16,6 +19,87 @@ final class AudioControlProvider: ObservableObject {
     @Published var activeDeviceName: String = "Speakers"
 
     private let audioQueue = DispatchQueue(label: "com.oscar.ultrawidelockwidgets.coreaudio", qos: .utility)
+    private var isListeningSystem = false
+    private var watchedDeviceID: AudioDeviceID = 0
+    private var systemListenerBlock: AudioObjectPropertyListenerBlock?
+    private var deviceListenerBlock: AudioObjectPropertyListenerBlock?
+
+    func startObserving() {
+        guard !isListeningSystem else { return }
+        isListeningSystem = true
+
+        let sysBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        systemListenerBlock = sysBlock
+
+        for selector in [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, audioQueue, sysBlock)
+        }
+        refresh()
+    }
+
+    func stopObserving() {
+        guard isListeningSystem else { return }
+        isListeningSystem = false
+        if let sysBlock = systemListenerBlock {
+            for selector in [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices] {
+                var addr = AudioObjectPropertyAddress(
+                    mSelector: selector,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, audioQueue, sysBlock)
+            }
+            systemListenerBlock = nil
+        }
+        detachDeviceListeners()
+    }
+
+    private func attachDeviceListeners(for devID: AudioDeviceID) {
+        guard devID != 0, devID != watchedDeviceID else { return }
+        detachDeviceListeners()
+        watchedDeviceID = devID
+
+        let devBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        deviceListenerBlock = devBlock
+
+        for selector in [kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyMute] {
+            for elem in [kAudioObjectPropertyElementMain, 1, 2] {
+                var addr = AudioObjectPropertyAddress(
+                    mSelector: selector,
+                    mScope: kAudioObjectPropertyScopeOutput,
+                    mElement: elem
+                )
+                if AudioObjectHasProperty(devID, &addr) {
+                    AudioObjectAddPropertyListenerBlock(devID, &addr, audioQueue, devBlock)
+                }
+            }
+        }
+    }
+
+    private func detachDeviceListeners() {
+        guard watchedDeviceID != 0, let devBlock = deviceListenerBlock else { return }
+        for selector in [kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyMute] {
+            for elem in [kAudioObjectPropertyElementMain, 1, 2] {
+                var addr = AudioObjectPropertyAddress(
+                    mSelector: selector,
+                    mScope: kAudioObjectPropertyScopeOutput,
+                    mElement: elem
+                )
+                AudioObjectRemovePropertyListenerBlock(watchedDeviceID, &addr, audioQueue, devBlock)
+            }
+        }
+        watchedDeviceID = 0
+        deviceListenerBlock = nil
+    }
 
     func refresh() {
         audioQueue.async { [weak self] in
@@ -28,25 +112,27 @@ final class AudioControlProvider: ObservableObject {
             let ref = self
             DispatchQueue.main.async {
                 guard let strongSelf = ref else { return }
-                strongSelf.outputDevices = devices
-                strongSelf.activeDeviceName = name
-                if let vol { strongSelf.volume = vol }
-                strongSelf.isMuted = muted
+                if strongSelf.isListeningSystem {
+                    strongSelf.attachDeviceListeners(for: defaultID)
+                }
+                // Only publish changes when values actually differ (zero redundant SwiftUI redraws!)
+                if strongSelf.outputDevices != devices { strongSelf.outputDevices = devices }
+                if strongSelf.activeDeviceName != name { strongSelf.activeDeviceName = name }
+                if let vol, abs(strongSelf.volume - vol) > 0.005 { strongSelf.volume = vol }
+                if strongSelf.isMuted != muted { strongSelf.isMuted = muted }
             }
         }
     }
 
     func setVolume(_ newVolume: Float) {
         let clamped = max(0, min(1, newVolume))
-        volume = clamped
+        if abs(volume - clamped) > 0.002 { volume = clamped }
         audioQueue.async {
             let devID = Self.defaultOutputDeviceID()
             if !Self.setCoreAudioVolume(clamped, deviceID: devID) {
                 let pct = Int(round(clamped * 100))
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                p.arguments = ["-e", "set volume output volume \(pct)"]
-                try? p.run()
+                var err: NSDictionary?
+                _ = NSAppleScript(source: "set volume output volume \(pct)")?.executeAndReturnError(&err)
             }
         }
     }
@@ -57,10 +143,8 @@ final class AudioControlProvider: ObservableObject {
         audioQueue.async {
             let devID = Self.defaultOutputDeviceID()
             if !Self.setCoreAudioMute(next, deviceID: devID) {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                p.arguments = ["-e", "set volume output muted \(next ? "true" : "false")"]
-                try? p.run()
+                var err: NSDictionary?
+                _ = NSAppleScript(source: "set volume output muted \(next ? "true" : "false")")?.executeAndReturnError(&err)
             }
         }
     }
@@ -152,7 +236,7 @@ final class AudioControlProvider: ObservableObject {
         for element in [kAudioObjectPropertyElementMain, 1, 2] {
             var addr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioDevicePropertyScopeOutput,
+                mScope: kAudioObjectPropertyScopeOutput,
                 mElement: element
             )
             if AudioObjectHasProperty(deviceID, &addr) {
@@ -171,7 +255,7 @@ final class AudioControlProvider: ObservableObject {
         for element in [kAudioObjectPropertyElementMain, 1, 2] {
             var addr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioDevicePropertyScopeOutput,
+                mScope: kAudioObjectPropertyScopeOutput,
                 mElement: element
             )
             var isSettable: DarwinBoolean = false
@@ -191,7 +275,7 @@ final class AudioControlProvider: ObservableObject {
     nonisolated private static func getMute(deviceID: AudioDeviceID) -> Bool {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
+            mScope: kAudioObjectPropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
         guard AudioObjectHasProperty(deviceID, &addr) else { return false }
@@ -206,7 +290,7 @@ final class AudioControlProvider: ObservableObject {
     nonisolated private static func setCoreAudioMute(_ muted: Bool, deviceID: AudioDeviceID) -> Bool {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
+            mScope: kAudioObjectPropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
         var isSettable: DarwinBoolean = false

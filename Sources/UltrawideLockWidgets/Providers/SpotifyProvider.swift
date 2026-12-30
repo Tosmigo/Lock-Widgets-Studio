@@ -135,7 +135,7 @@ final class SpotifyProvider {
 
         appleScriptQueue.async { [weak self] in
             guard let self else { return }
-            guard let output = Self.runOsascript(script) else { return }
+            guard let output = Self.runAppleScriptInProcess(script) else { return }
             let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
 
             if trimmed == "STOPPED" || trimmed.isEmpty {
@@ -195,7 +195,7 @@ final class SpotifyProvider {
         let clamped = max(0, seconds)
         let cmd = String(format: "set player position to %.2f", clamped)
         appleScriptQueue.async { [weak self] in
-            _ = Self.runOsascript("tell application \"Spotify\" to \(cmd)")
+            _ = Self.runAppleScriptInProcess("tell application \"Spotify\" to \(cmd)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 self?.refreshViaAppleScript()
             }
@@ -208,7 +208,7 @@ final class SpotifyProvider {
             return
         }
         appleScriptQueue.async { [weak self] in
-            _ = Self.runOsascript("tell application \"Spotify\" to \(command)")
+            _ = Self.runAppleScriptInProcess("tell application \"Spotify\" to \(command)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                 self?.refreshViaAppleScript()
             }
@@ -274,23 +274,13 @@ final class SpotifyProvider {
         return parsed.thumbnail_url
     }
 
-    private static func runOsascript(_ source: String) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", source]
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
-
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)
-        } catch {
-            return nil
-        }
+    /// Executes AppleScript IN-PROCESS via `NSAppleScript` so ZERO `/usr/bin/osascript`
+    /// child processes are ever spawned (eliminating taskgated / trustd / tccd / opendirectoryd churn!).
+    private static func runAppleScriptInProcess(_ source: String) -> String? {
+        var errorDict: NSDictionary?
+        guard let script = NSAppleScript(source: source) else { return nil }
+        let descriptor = script.executeAndReturnError(&errorDict)
+        guard errorDict == nil else { return nil }
+        return descriptor.stringValue
     }
 }

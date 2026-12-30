@@ -533,7 +533,7 @@ struct UnifiedCalendarListView: View {
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 6.5) {
-                        ForEach(events) { event in
+                        ForEach(NotionCalendarEvent.deduplicated(events)) { event in
                             HStack(spacing: 8) {
                                 RoundedRectangle(cornerRadius: 2).fill(Color(hex: event.colorHex)).frame(width: 3, height: 26)
                                 VStack(alignment: .leading, spacing: 1) {

@@ -1,25 +1,26 @@
-import CoreWLAN
 import Darwin
 import Foundation
 import IOKit.ps
 
-struct SystemStatsSnapshot: Equatable {
-    var hasBattery: Bool = false
-    var batteryPercent: Int = 100
-    var isCharging: Bool = false
-    var isPluggedIn: Bool = false
+public struct SystemStatsSnapshot: Equatable {
+    public var hasBattery: Bool = false
+    public var batteryPercent: Int = 100
+    public var isCharging: Bool = false
+    public var isPluggedIn: Bool = false
 
-    var cpuPercent: Double = 0
-    var ramPercent: Double = 0
-    var ramUsedGB: Double = 0
-    var ramTotalGB: Double = 16
+    public var cpuPercent: Double = 0
+    public var ramPercent: Double = 0
+    public var ramUsedGB: Double = 0
+    public var ramTotalGB: Double = 16
 
-    var networkConnected: Bool = false
-    var networkLabel: String = "Offline"
-    var downloadBytesPerSec: Double = 0
-    var uploadBytesPerSec: Double = 0
+    public var networkConnected: Bool = false
+    public var networkLabel: String = "Offline"
+    public var downloadBytesPerSec: Double = 0
+    public var uploadBytesPerSec: Double = 0
 
-    func formattedRate(_ bytesPerSec: Double) -> String {
+    public init() {}
+
+    public func formattedRate(_ bytesPerSec: Double) -> String {
         if bytesPerSec >= 1_048_576 {
             return String(format: "%.1fM", bytesPerSec / 1_048_576.0)
         } else if bytesPerSec >= 1024 {
@@ -28,11 +29,27 @@ struct SystemStatsSnapshot: Equatable {
             return "0K"
         }
     }
+
+    /// True ONLY when any user-visible value in `SystemStatsWidgetView` actually changed,
+    /// avoiding sub-percent / sub-KB noise redraws.
+    public func hasVisibleChange(comparedTo other: SystemStatsSnapshot) -> Bool {
+        hasBattery != other.hasBattery ||
+        batteryPercent != other.batteryPercent ||
+        isCharging != other.isCharging ||
+        isPluggedIn != other.isPluggedIn ||
+        Int(round(cpuPercent)) != Int(round(other.cpuPercent)) ||
+        Int(round(ramPercent)) != Int(round(other.ramPercent)) ||
+        Int(round(ramUsedGB * 10)) != Int(round(other.ramUsedGB * 10)) ||
+        networkConnected != other.networkConnected ||
+        formattedRate(downloadBytesPerSec) != other.formattedRate(other.downloadBytesPerSec) ||
+        formattedRate(uploadBytesPerSec) != other.formattedRate(other.uploadBytesPerSec)
+    }
 }
 
-/// Samples live macOS hardware vitals: Battery (IOKit), CPU (Mach tick delta),
-/// RAM (vm_statistics64), and Network throughput (getifaddrs + CoreWLAN).
+/// Samples live macOS hardware vitals off the main thread: Battery (IOKit), CPU (Mach tick delta),
+/// RAM (vm_statistics64), and Network throughput (getifaddrs — zero CoreWLAN/tccd XPC!).
 final class SystemStatsProvider {
+    private let queue = DispatchQueue(label: "com.oscar.ultrawidelockwidgets.sysstats", qos: .utility)
     private var prevCPUUser: UInt64 = 0
     private var prevCPUSystem: UInt64 = 0
     private var prevCPUNice: UInt64 = 0
@@ -42,6 +59,16 @@ final class SystemStatsProvider {
     private var prevNetIn: UInt64 = 0
     private var prevNetOut: UInt64 = 0
     private var prevNetTime: Date?
+
+    func sampleAsync(completion: @escaping (SystemStatsSnapshot) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let snap = self.sample()
+            DispatchQueue.main.async {
+                completion(snap)
+            }
+        }
+    }
 
     func sample() -> SystemStatsSnapshot {
         var snap = SystemStatsSnapshot()
@@ -212,19 +239,9 @@ final class SystemStatsProvider {
         prevNetOut = totalOut
         prevNetTime = now
 
-        if let wifi = CWWiFiClient.shared().interface(), wifi.powerOn() {
-            if let ssid = wifi.ssid(), !ssid.isEmpty {
-                snap.networkConnected = true
-                snap.networkLabel = ssid
-                return
-            } else if wifi.rssiValue() != 0 {
-                snap.networkConnected = true
-                snap.networkLabel = "Wi-Fi"
-                return
-            }
-        }
-
+        // Zero-XPC connectivity check from getifaddrs (avoids calling CWWiFiClient.ssid()
+        // which triggers airportd / tccd / opendirectoryd XPC on every poll!)
         snap.networkConnected = anyActiveInterface
-        snap.networkLabel = anyActiveInterface ? "Ethernet" : "Offline"
+        snap.networkLabel = anyActiveInterface ? "Online" : "Offline"
     }
 }

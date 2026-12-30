@@ -77,32 +77,55 @@ struct ClockWidgetView: View {
         }
     }
 
-    private func mainTimeString(_ now: Date) -> String {
+    private static let time24Formatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = instance.settings.use24HourClock ? "HH:mm" : "h:mm"
-        return df.string(from: now)
-    }
+        df.dateFormat = "HH:mm"
+        return df
+    }()
 
-    private func secondsString(_ now: Date) -> String {
+    private static let time12Formatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "h:mm"
+        return df
+    }()
+
+    private static let secondsFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = ":ss"
-        return df.string(from: now)
-    }
+        return df
+    }()
 
-    private func amPmString(_ now: Date) -> String {
+    private static let amPmFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "a"
-        return df.string(from: now)
-    }
+        return df
+    }()
 
-    private func dateString(_ now: Date) -> String {
+    private static let dateFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US")
         df.dateFormat = "EEEE, MMMM d"
-        return df.string(from: now)
+        return df
+    }()
+
+    private func mainTimeString(_ now: Date) -> String {
+        (instance.settings.use24HourClock ? Self.time24Formatter : Self.time12Formatter).string(from: now)
+    }
+
+    private func secondsString(_ now: Date) -> String {
+        Self.secondsFormatter.string(from: now)
+    }
+
+    private func amPmString(_ now: Date) -> String {
+        Self.amPmFormatter.string(from: now)
+    }
+
+    private func dateString(_ now: Date) -> String {
+        Self.dateFormatter.string(from: now)
     }
 }
 
@@ -252,7 +275,7 @@ struct NotionCalendarWidgetView: View {
             }
             all.sort { $0.startDate < $1.startDate }
         }
-        return Array(all.prefix(max(1, instance.settings.maxEvents)))
+        return Array(NotionCalendarEvent.deduplicated(all).prefix(max(1, instance.settings.maxEvents)))
     }
 
     var body: some View {
@@ -455,7 +478,7 @@ struct TodoCountdownWidgetView: View {
 // MARK: - 5. System & Battery Vitals Bar
 
 struct SystemStatsWidgetView: View {
-    @ObservedObject var store: WidgetStore
+    @ObservedObject var statsStore: SystemStatsStore
     let instance: WidgetInstance
     let style: BoxStyle
     let palette: DominantColorExtractor.AdaptivePalette
@@ -465,7 +488,7 @@ struct SystemStatsWidgetView: View {
     private var textColor: Color { Color(hex: style.textColorHex) }
 
     var body: some View {
-        let stats = store.systemStats
+        let stats = statsStore.snapshot
 
         HStack(spacing: 0) {
             statColumn(

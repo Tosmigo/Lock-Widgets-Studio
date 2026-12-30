@@ -39,11 +39,37 @@ public struct NotionCalendarEvent: Identifiable, Equatable {
         return startDate <= now && now <= effectiveEnd
     }
 
-    public func timeLabel(use24h: Bool) -> String {
-        if isAllDay { return "All day" }
+    private static let time24Formatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = use24h ? "HH:mm" : "h:mm a"
+        df.dateFormat = "HH:mm"
+        return df
+    }()
+
+    private static let time12Formatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "h:mm a"
+        return df
+    }()
+
+    private static let pastMonthDayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
+        df.dateFormat = "MMM d"
+        return df
+    }()
+
+    private static let futureDayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
+        df.dateFormat = "EEE d"
+        return df
+    }()
+
+    public func timeLabel(use24h: Bool) -> String {
+        if isAllDay { return "All day" }
+        let df = use24h ? Self.time24Formatter : Self.time12Formatter
         let startStr = df.string(from: startDate)
         if let endDate, !Calendar.current.isDate(startDate, equalTo: endDate, toGranularity: .minute) {
             return "\(startStr)–\(df.string(from: endDate))"
@@ -72,15 +98,38 @@ public struct NotionCalendarEvent: Identifiable, Equatable {
             return "Tomorrow"
         }
         if startDate < now {
-            let df = DateFormatter()
-            df.locale = Locale(identifier: "en_US")
-            df.dateFormat = "MMM d"
-            return "Past • \(df.string(from: startDate))"
+            return "Past • \(Self.pastMonthDayFormatter.string(from: startDate))"
         }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US")
-        df.dateFormat = "EEE d"
-        return df.string(from: startDate)
+        return Self.futureDayFormatter.string(from: startDate)
+    }
+
+    /// Guarantees every event in a list passed to SwiftUI `ForEach` has a strictly unique `id`,
+    /// collapsing exact duplicate occurrences (same base ID + start timestamp) and disambiguating
+    /// recurring instances that share the same EventKit/iCal identifier.
+    public static func deduplicated(_ events: [NotionCalendarEvent]) -> [NotionCalendarEvent] {
+        var seenExact: Set<String> = []
+        var usedIDs: Set<String> = []
+        var out: [NotionCalendarEvent] = []
+        out.reserveCapacity(events.count)
+
+        for ev in events {
+            let exactKey = "\(ev.id)#\(Int(ev.startDate.timeIntervalSince1970))#\(ev.title)"
+            guard seenExact.insert(exactKey).inserted else { continue }
+
+            var copy = ev
+            if usedIDs.contains(copy.id) {
+                var candidate = "\(ev.id)#\(Int(ev.startDate.timeIntervalSince1970))"
+                var suffix = 2
+                while usedIDs.contains(candidate) {
+                    candidate = "\(ev.id)#\(Int(ev.startDate.timeIntervalSince1970))_\(suffix)"
+                    suffix += 1
+                }
+                copy.id = candidate
+            }
+            usedIDs.insert(copy.id)
+            out.append(copy)
+        }
+        return out
     }
 }
 

@@ -47,48 +47,53 @@ final class AppleMusicProvider: ObservableObject {
     }
 
     func refresh() {
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty else {
+            if isRunning || isPlaying {
+                isRunning = false
+                isPlaying = false
+            }
+            return
+        }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let script = """
-            if application "Music" is running then
-                tell application "Music"
-                    set ps to (player state as string)
-                    if ps is "stopped" then return "STOPPED"
-                    set tName to name of current track
-                    set tArtist to artist of current track
-                    set tAlbum to album of current track
-                    set tDur to duration of current track
-                    set tPos to player position
-                    return ps & "||" & tName & "||" & tArtist & "||" & tAlbum & "||" & (tDur as string) & "||" & (tPos as string)
-                end tell
-            else
-                return "NOT_RUNNING"
-            end if
+            tell application "Music"
+                set ps to (player state as string)
+                if ps is "stopped" then return "STOPPED"
+                set tName to name of current track
+                set tArtist to artist of current track
+                set tAlbum to album of current track
+                set tDur to duration of current track
+                set tPos to player position
+                return ps & "||" & tName & "||" & tArtist & "||" & tAlbum & "||" & (tDur as string) & "||" & (tPos as string)
+            end tell
             """
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            proc.arguments = ["-e", script]
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            guard (try? proc.run()) != nil else { return }
-            proc.waitUntilExit()
-            let out = (String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var err: NSDictionary?
+            let out = (NSAppleScript(source: script)?.executeAndReturnError(&err).stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard err == nil else { return }
             let ref = self
             DispatchQueue.main.async {
                 guard let strongSelf = ref else { return }
                 if out == "NOT_RUNNING" || out == "STOPPED" || out.isEmpty {
-                    strongSelf.isRunning = false
-                    strongSelf.isPlaying = false
+                    if strongSelf.isRunning { strongSelf.isRunning = false }
+                    if strongSelf.isPlaying { strongSelf.isPlaying = false }
                     return
                 }
                 let p = out.components(separatedBy: "||")
                 if p.count >= 6 {
-                    strongSelf.isRunning = true
-                    strongSelf.isPlaying = (p[0].lowercased() == "playing")
-                    strongSelf.trackTitle = p[1]
-                    strongSelf.artist = p[2]
-                    strongSelf.album = p[3]
-                    strongSelf.duration = Double(p[4].replacingOccurrences(of: ",", with: ".")) ?? 0
-                    strongSelf.position = Double(p[5].replacingOccurrences(of: ",", with: ".")) ?? 0
+                    let playing = (p[0].lowercased() == "playing")
+                    let title = p[1]
+                    let artist = p[2]
+                    let album = p[3]
+                    let dur = Double(p[4].replacingOccurrences(of: ",", with: ".")) ?? 0
+                    let pos = Double(p[5].replacingOccurrences(of: ",", with: ".")) ?? 0
+                    if !strongSelf.isRunning { strongSelf.isRunning = true }
+                    if strongSelf.isPlaying != playing { strongSelf.isPlaying = playing }
+                    if strongSelf.trackTitle != title { strongSelf.trackTitle = title }
+                    if strongSelf.artist != artist { strongSelf.artist = artist }
+                    if strongSelf.album != album { strongSelf.album = album }
+                    if abs(strongSelf.duration - dur) > 0.5 { strongSelf.duration = dur }
+                    if abs(strongSelf.position - pos) > 1.5 { strongSelf.position = pos }
                 }
             }
         }
@@ -96,13 +101,10 @@ final class AppleMusicProvider: ObservableObject {
 
     func command(_ appleScriptVerb: String) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            proc.arguments = ["-e", "tell application \"Music\" to \(appleScriptVerb)"]
-            try? proc.run()
-            proc.waitUntilExit()
+            var err: NSDictionary?
+            _ = NSAppleScript(source: "tell application \"Music\" to \(appleScriptVerb)")?.executeAndReturnError(&err)
             let ref = self
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { ref?.refresh() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { ref?.refresh() }
         }
     }
 }

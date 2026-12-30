@@ -1090,7 +1090,7 @@ struct SettingsView: View {
                                 store.config.spotifyAccessToken = ""
                                 store.config.spotifyRefreshToken = ""
                                 store.config.spotifyTokenExpiry = nil
-                                store.spotifyWebAPILiked = false
+                                store.spotifyStore.webAPILiked = false
                                 store.saveConfig()
                             }.controlSize(.mini)
                         } else if let st = spotifyWebAuth.authStatus {

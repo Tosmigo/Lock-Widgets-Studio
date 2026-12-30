@@ -63,7 +63,7 @@ struct WidgetRenderer: View {
 
     private func isWidgetCurrentlyActive(_ instance: WidgetInstance) -> Bool {
         switch instance.kind {
-        case .spotify: return store.spotify.isPlaying
+        case .spotify: return store.spotifyStore.track.isPlaying
         case .appleMusic: return store.appleMusicProvider.isPlaying
         case .bambuLab:
             let serial = instance.settings.bambuPrinterSerial.isEmpty
@@ -127,7 +127,7 @@ struct WidgetRenderer: View {
 
         // Media, Printing, AI & Utilities
         case .spotify:
-            SpotifyWidgetView(store: store, instance: instance, style: style, palette: palette)
+            SpotifyWidgetView(store: store, spotify: store.spotifyStore, instance: instance, style: style, palette: palette)
         case .appleMusic:
             AppleMusicWidgetView(music: store.appleMusicProvider, instance: instance, style: style, palette: palette)
         case .bambuLab:
@@ -143,11 +143,11 @@ struct WidgetRenderer: View {
         case .rssFeed:
             RSSFeedWidgetView(store: store, rss: store.rssProvider, instance: instance, style: style, palette: palette, isLockScreen: isLockScreen)
         case .systemStats:
-            SystemStatsWidgetView(store: store, instance: instance, style: style, palette: palette)
+            SystemStatsWidgetView(statsStore: store.systemStatsStore, instance: instance, style: style, palette: palette)
         case .deepHardware:
-            DeepHardwareWidgetView(store: store, instance: instance, style: style, palette: palette)
+            DeepHardwareWidgetView(hardwareStore: store.deepHardwareStore, instance: instance, style: style, palette: palette)
         case .networkMonitor:
-            NetworkMonitorWidgetView(store: store, instance: instance, style: style, palette: palette)
+            NetworkMonitorWidgetView(netStore: store.networkMonitorStore, statsStore: store.systemStatsStore, instance: instance, style: style, palette: palette)
         case .audioControl:
             AudioControlWidgetView(store: store, audio: store.audioProvider, instance: instance, style: style, palette: palette)
         case .caffeine:

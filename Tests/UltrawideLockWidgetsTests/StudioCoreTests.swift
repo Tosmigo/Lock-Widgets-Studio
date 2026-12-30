@@ -536,6 +536,48 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cs.configURL.path))
     }
 
+    func testCalendarEventDeduplicationEliminatesRecurringDuplicateIDs() {
+        let day1 = Date(timeIntervalSince1970: 1_798_700_000)
+        let day2 = day1.addingTimeInterval(86400 * 7)
+        let sharedID = "B0FBAFA7-2D77-490C-9238-E0F045D358E0:20261231_recurring@google.com"
+
+        let raw = [
+            NotionCalendarEvent(id: sharedID, title: "Weekly Standup", databaseTitle: "Google", colorHex: "#60A5FA", startDate: day1),
+            NotionCalendarEvent(id: sharedID, title: "Weekly Standup", databaseTitle: "Google", colorHex: "#60A5FA", startDate: day1), // Exact duplicate -> collapsed!
+            NotionCalendarEvent(id: sharedID, title: "Weekly Standup", databaseTitle: "Google", colorHex: "#60A5FA", startDate: day2)  // Next week recurrence -> disambiguated unique ID!
+        ]
+
+        let deduped = NotionCalendarEvent.deduplicated(raw)
+        XCTAssertEqual(deduped.count, 2)
+        XCTAssertEqual(Set(deduped.map(\.id)).count, 2) // Zero duplicate IDs for SwiftUI ForEach!
+    }
+
+    func testSystemStatsVisibleChangeFilterAndSingleLayerMountingPolicy() {
+        var a = SystemStatsSnapshot()
+        a.cpuPercent = 12.2
+        a.ramPercent = 64.1
+        a.ramUsedGB = 10.22
+        a.downloadBytesPerSec = 512 // displays "0K"
+        var b = a
+        b.cpuPercent = 12.4        // still rounds to 12%
+        b.downloadBytesPerSec = 700 // still displays "0K"
+        XCTAssertFalse(a.hasVisibleChange(comparedTo: b))
+
+        b.cpuPercent = 13.1        // rounds to 13% -> visible change!
+        XCTAssertTrue(a.hasVisibleChange(comparedTo: b))
+
+        // Unlocked Desktop mode: ONLY desktop-visible widgets mount on Desktop; ZERO lock panels mount!
+        XCTAssertTrue(WidgetLayerPolicy.shouldMount(visibility: .both, forLockLayer: false, isLockLayerActive: false, showOnDesktopWhenUnlocked: true))
+        XCTAssertFalse(WidgetLayerPolicy.shouldMount(visibility: .both, forLockLayer: true, isLockLayerActive: false, showOnDesktopWhenUnlocked: true))
+        XCTAssertFalse(WidgetLayerPolicy.shouldMount(visibility: .lockScreenOnly, forLockLayer: false, isLockLayerActive: false, showOnDesktopWhenUnlocked: true))
+        XCTAssertFalse(WidgetLayerPolicy.shouldMount(visibility: .lockScreenOnly, forLockLayer: true, isLockLayerActive: false, showOnDesktopWhenUnlocked: true))
+
+        // Locked Screen mode: ONLY lock-visible widgets mount on Lock; ZERO desktop panels mount!
+        XCTAssertTrue(WidgetLayerPolicy.shouldMount(visibility: .lockScreenOnly, forLockLayer: true, isLockLayerActive: true, showOnDesktopWhenUnlocked: true))
+        XCTAssertFalse(WidgetLayerPolicy.shouldMount(visibility: .desktopOnly, forLockLayer: true, isLockLayerActive: true, showOnDesktopWhenUnlocked: true))
+        XCTAssertFalse(WidgetLayerPolicy.shouldMount(visibility: .both, forLockLayer: false, isLockLayerActive: true, showOnDesktopWhenUnlocked: true))
+    }
+
     func testSetupLayoutEngineFitsAllScreenSizesAndMultiMonitor() {
         let screensToTest: [StudioScreenDescriptor] = [
             StudioScreenDescriptor(name: "13-inch MacBook Air", frame: CGRect(x: 0, y: 0, width: 1280, height: 800)),

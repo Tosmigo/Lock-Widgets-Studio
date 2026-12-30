@@ -53,10 +53,13 @@ final class EventKitProvider: ObservableObject {
             .filter { $0.endDate >= now || ($0.isAllDay && Calendar.current.isDateInToday($0.startDate)) }
             .sorted { $0.startDate < $1.startDate }
 
-        let mapped: [NotionCalendarEvent] = ekEvents.prefix(max(1, maxEvents)).map { ev in
+        let rawMapped: [NotionCalendarEvent] = ekEvents.prefix(max(1, maxEvents)).map { ev in
             let hex = Self.nsColorHex(ev.calendar.color) ?? "#60A5FA"
+            // Recurring EKEvents share identical `eventIdentifier`; include startDate timestamp for strict uniqueness!
+            let baseID = ev.eventIdentifier ?? ev.calendarItemIdentifier
+            let uniqueID = "\(baseID)#\(Int(ev.startDate.timeIntervalSince1970))"
             return NotionCalendarEvent(
-                id: ev.eventIdentifier ?? UUID().uuidString,
+                id: uniqueID,
                 title: ev.title ?? "Calendar Event",
                 databaseTitle: ev.calendar.title,
                 colorHex: hex,
@@ -65,8 +68,14 @@ final class EventKitProvider: ObservableObject {
                 isAllDay: ev.isAllDay
             )
         }
-        calendarEvents = mapped
-        calendarStatusMessage = mapped.isEmpty ? "No upcoming macOS Calendar events" : nil
+        let mapped = NotionCalendarEvent.deduplicated(rawMapped)
+        if calendarEvents != mapped {
+            calendarEvents = mapped
+        }
+        let nextMsg = mapped.isEmpty ? "No upcoming macOS Calendar events" : nil
+        if calendarStatusMessage != nextMsg {
+            calendarStatusMessage = nextMsg
+        }
     }
 
     func refreshReminders(maxItems: Int = 10) async {

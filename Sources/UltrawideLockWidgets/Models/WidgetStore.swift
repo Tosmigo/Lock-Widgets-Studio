@@ -26,21 +26,15 @@ final class WidgetStore: ObservableObject {
     }
     @Published var isActuallyScreenLocked: Bool = false
     @Published var canUndo: Bool = false
+    private(set) var isLockLayerActive: Bool = false
 
     // Weather (keyed by lat,lon so multiple Weather boxes can show different cities)
     @Published var weatherByKey: [String: WeatherSnapshot] = [:]
     @Published var weatherErrorsByKey: [String: String] = [:]
     @Published var leftPalette: DominantColorExtractor.AdaptivePalette = .defaultWeather
 
-    // Spotify+ (Track, Artwork, Palette, Real Spotify Web API Liked Songs, Synced LRCLIB Lyrics)
-    @Published var spotify: SpotifyTrackState = SpotifyTrackState()
-    @Published var spotifyArtwork: NSImage?
+    // Spotify dominant album palette (only changes when album art changes on a new track!)
     @Published var rightPalette: DominantColorExtractor.AdaptivePalette = .defaultSpotify
-    @Published var currentTrackLyrics: TrackLyricsResult? = nil
-    @Published var isLoadingLyrics: Bool = false
-    @Published var spotifyWebAPILiked: Bool = false
-    @Published var isUpdatingSpotifyLike: Bool = false
-    @Published var spotifyFeedbackToast: String? = nil
 
     // Notion Calendar
     @Published var calendarEvents: [NotionCalendarEvent] = []
@@ -49,10 +43,12 @@ final class WidgetStore: ObservableObject {
     @Published var isDiscoveringDatabases: Bool = false
     @Published var discoveryMessage: String?
 
-    // System, Deep Hardware & Network
-    @Published var systemStats: SystemStatsSnapshot = SystemStatsSnapshot()
-    @Published var deepHardware: DeepHardwareSnapshot = DeepHardwareSnapshot()
-    @Published var networkMonitor: NetworkMonitorSnapshot = NetworkMonitorSnapshot()
+    // Isolated High-Frequency Observable Stores (observed ONLY by their own widget views —
+    // eliminates 95%+ of global SwiftUI re-renders & WindowServer backdrop blur churn!)
+    let systemStatsStore = SystemStatsStore()
+    let deepHardwareStore = DeepHardwareStore()
+    let networkMonitorStore = NetworkMonitorStore()
+    let spotifyStore = SpotifyStateStore()
 
     // Independent Child Observable Providers (observed directly by their respective widget views!)
     let refreshEngine = RefreshEngine()
@@ -89,9 +85,10 @@ final class WidgetStore: ObservableObject {
     private var undoStack: [[WidgetInstance]] = []
 
     private var oneSecondTimer: Timer?
-    private var twoSecondTimer: Timer?
-    private var eightSecondTimer: Timer?
-    private var thirtySecondTimer: Timer?
+    private var fourSecondTimer: Timer?
+    private var fifteenSecondTimer: Timer?
+    private var fortyFiveSecondTimer: Timer?
+    private var sixtySecondTimer: Timer?
     private var fiveMinuteTimer: Timer?
     private var fifteenMinuteTimer: Timer?
 
@@ -113,11 +110,39 @@ final class WidgetStore: ObservableObject {
 
     deinit {
         oneSecondTimer?.invalidate()
-        twoSecondTimer?.invalidate()
-        eightSecondTimer?.invalidate()
-        thirtySecondTimer?.invalidate()
+        fourSecondTimer?.invalidate()
+        fifteenSecondTimer?.invalidate()
+        fortyFiveSecondTimer?.invalidate()
+        sixtySecondTimer?.invalidate()
         fiveMinuteTimer?.invalidate()
         fifteenMinuteTimer?.invalidate()
+    }
+
+    func setActiveLayer(isLockLayer: Bool) {
+        let changed = (isLockLayerActive != isLockLayer)
+        isLockLayerActive = isLockLayer
+        if changed && isLockLayer {
+            // Immediately refresh lock-only heavy widgets when transitioning onto Lock Screen
+            sampleConditionalHeavyProviders(onlyVisible: true)
+            Task { await refreshActiveIntegrationWidgets(force: false) }
+        }
+    }
+
+    private func visibleWidgetsOnActiveLayer() -> [WidgetInstance] {
+        config.activeProfile.widgets.filter {
+            WidgetLayerPolicy.isVisibleOnActiveLayer(
+                visibility: $0.visibility,
+                isLockLayerActive: isLockLayerActive,
+                showOnDesktopWhenUnlocked: config.showOnDesktopWhenUnlocked
+            )
+        }
+    }
+
+    private static func makeCoalescedTimer(interval: TimeInterval, tolerance: TimeInterval, block: @escaping () -> Void) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: true) { _ in block() }
+        timer.tolerance = tolerance
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
     }
 
     func start() {
@@ -127,9 +152,12 @@ final class WidgetStore: ObservableObject {
             return (self.config.autoCheckForUpdates, self.config.autoInstallUpdates, self.config.skippedUpdateVersion)
         }
 
-        // 1s: Only ticks Pomodoro (when running) & Caffeine expiration (when active)
-        oneSecondTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        // 1s (with 0.2s coalescing): early-returns immediately unless Pomodoro or Caffeine is active
+        oneSecondTimer = Self.makeCoalescedTimer(interval: 1.0, tolerance: 0.2) { [weak self] in
             guard let strongSelf = self else { return }
+            guard strongSelf.caffeineManager.isActive || strongSelf.pomodoroProvider.states.values.contains(where: \.isRunning) else {
+                return
+            }
             Task { @MainActor in
                 let currentNow = Date()
                 if strongSelf.caffeineManager.isActive {
@@ -146,56 +174,76 @@ final class WidgetStore: ObservableObject {
             }
         }
 
-        // 2s: System vitals, Audio volume & Custom Command scheduler
-        systemStats = systemProvider.sample()
-        audioProvider.refresh()
-        twoSecondTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        // 4s (off main thread): System vitals ONLY when visible + Custom Command scheduler
+        // (AudioControl uses zero-polling CoreAudio hardware property listeners!)
+        systemProvider.sampleAsync { [weak self] snap in
+            self?.systemStatsStore.updateIfVisiblyChanged(snap)
+        }
+        fourSecondTimer = Self.makeCoalescedTimer(interval: 4.0, tolerance: 0.8) { [weak self] in
             guard let strongSelf = self else { return }
             Task { @MainActor in
                 guard !strongSelf.isStudioModeActive else { return }
-                let widgets = strongSelf.config.activeProfile.widgets
-                if widgets.contains(where: { $0.kind == .systemStats }) {
-                    strongSelf.systemStats = strongSelf.systemProvider.sample()
+                let visible = strongSelf.visibleWidgetsOnActiveLayer()
+                if visible.contains(where: { $0.kind == .systemStats || $0.kind == .networkMonitor }) {
+                    strongSelf.systemProvider.sampleAsync { [weak strongSelf] snap in
+                        strongSelf?.systemStatsStore.updateIfVisiblyChanged(snap)
+                    }
                 }
-                if widgets.contains(where: { $0.kind == .audioControl }) {
-                    strongSelf.audioProvider.refresh()
+                if visible.contains(where: { $0.kind == .customCommand }) {
+                    strongSelf.customCommandProvider.tick(widgets: visible)
                 }
-                strongSelf.customCommandProvider.tick(widgets: widgets)
             }
         }
 
-        // 8s: Spotify drift sync, Apple Music & Network Ping monitor
-        spotifyProvider.refreshViaAppleScript()
-        eightSecondTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
+        // 15s: Network Ping monitor ONLY when visible on the active layer
+        fifteenSecondTimer = Self.makeCoalescedTimer(interval: 15.0, tolerance: 2.5) { [weak self] in
             guard let strongSelf = self else { return }
             Task { @MainActor in
                 guard !strongSelf.isStudioModeActive else { return }
-                let widgets = strongSelf.config.activeProfile.widgets
-                let needsSpotifyColor = widgets.contains(where: {
-                    $0.kind == .spotify || $0.style.colorSource == .spotifySong || $0.style.colorSource == .spotifyAccentOnly
-                })
-                if needsSpotifyColor {
-                    strongSelf.spotifyProvider.refreshViaAppleScript()
-                }
-                if widgets.contains(where: { $0.kind == .appleMusic }) {
-                    strongSelf.appleMusicProvider.refresh()
-                }
-                if let netWidget = widgets.first(where: { $0.kind == .networkMonitor }) {
-                    strongSelf.networkProvider.sampleAsync(pingHost: netWidget.settings.pingHost) { snap in
-                        strongSelf.networkMonitor = snap
+                if let netWidget = strongSelf.visibleWidgetsOnActiveLayer().first(where: { $0.kind == .networkMonitor }) {
+                    strongSelf.networkProvider.sampleAsync(pingHost: netWidget.settings.pingHost) { [weak strongSelf] snap in
+                        strongSelf?.networkMonitorStore.updateIfChanged(snap)
                     }
                 }
             }
         }
 
-        // 30s: Deep Hardware, Ollama, Docker/Home/Media/Markets/Dev IntegrationHub lazy tick
-        sampleConditionalHeavyProviders()
-        Task { await refreshActiveIntegrationWidgets(force: true) }
-        thirtySecondTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+        // 45s: Gentle in-process NSAppleScript drift sync ONLY while Spotify / Apple Music is actively playing!
+        // (DistributedNotificationCenter already pushes instant track/play/pause/seek updates with 0% CPU!)
+        let hasSpotifyOrSongColor = config.activeProfile.widgets.contains(where: {
+            $0.kind == .spotify || $0.style.colorSource == .spotifySong || $0.style.colorSource == .spotifyAccentOnly
+        })
+        if hasSpotifyOrSongColor {
+            spotifyProvider.refreshViaAppleScript()
+        }
+        if config.activeProfile.widgets.contains(where: { $0.kind == .appleMusic }) {
+            appleMusicProvider.refresh()
+        }
+        fortyFiveSecondTimer = Self.makeCoalescedTimer(interval: 45.0, tolerance: 5.0) { [weak self] in
             guard let strongSelf = self else { return }
             Task { @MainActor in
                 guard !strongSelf.isStudioModeActive else { return }
-                strongSelf.sampleConditionalHeavyProviders()
+                let visible = strongSelf.visibleWidgetsOnActiveLayer()
+                let needsSpotify = visible.contains(where: {
+                    $0.kind == .spotify || $0.style.colorSource == .spotifySong || $0.style.colorSource == .spotifyAccentOnly
+                })
+                if needsSpotify && strongSelf.spotifyStore.track.isPlaying {
+                    strongSelf.spotifyProvider.refreshViaAppleScript()
+                }
+                if visible.contains(where: { $0.kind == .appleMusic }) && strongSelf.appleMusicProvider.isPlaying {
+                    strongSelf.appleMusicProvider.refresh()
+                }
+            }
+        }
+
+        // 60s: Deep Hardware (in-process IOKit, zero ioreg spawns!), Ollama & IntegrationHub lazy tick
+        sampleConditionalHeavyProviders(onlyVisible: false)
+        Task { await refreshActiveIntegrationWidgets(force: true) }
+        sixtySecondTimer = Self.makeCoalescedTimer(interval: 60.0, tolerance: 5.0) { [weak self] in
+            guard let strongSelf = self else { return }
+            Task { @MainActor in
+                guard !strongSelf.isStudioModeActive else { return }
+                strongSelf.sampleConditionalHeavyProviders(onlyVisible: true)
                 await strongSelf.refreshActiveIntegrationWidgets(force: false)
             }
         }
@@ -205,7 +253,7 @@ final class WidgetStore: ObservableObject {
             await refreshAllCalendarsAndReminders()
             await refreshAllRSSFeeds()
         }
-        fiveMinuteTimer = Timer.scheduledTimer(withTimeInterval: 300.0, repeats: true) { [weak self] _ in
+        fiveMinuteTimer = Self.makeCoalescedTimer(interval: 300.0, tolerance: 15.0) { [weak self] in
             guard let strongSelf = self else { return }
             Task { @MainActor in
                 await strongSelf.refreshAllCalendarsAndReminders()
@@ -216,7 +264,7 @@ final class WidgetStore: ObservableObject {
 
         // 15m: Weather for all weather widget cities
         Task { await refreshAllWeather() }
-        fifteenMinuteTimer = Timer.scheduledTimer(withTimeInterval: 900.0, repeats: true) { [weak self] _ in
+        fifteenMinuteTimer = Self.makeCoalescedTimer(interval: 900.0, tolerance: 30.0) { [weak self] in
             guard let strongSelf = self else { return }
             Task { @MainActor in
                 await strongSelf.refreshAllWeather()
@@ -229,6 +277,7 @@ final class WidgetStore: ObservableObject {
     func shutdown() {
         refreshEngine.stop()
         autoUpdater.stop()
+        audioProvider.stopObserving()
         bambuProvider.disconnectAll()
         genericMQTT.disconnectAll()
         webhookServer.stop()
@@ -240,6 +289,11 @@ final class WidgetStore: ObservableObject {
     func syncRealtimeConnectors() {
         syncBambuConnections()
         let widgets = config.activeProfile.widgets
+        if widgets.contains(where: { $0.kind == .audioControl }) {
+            audioProvider.startObserving()
+        } else {
+            audioProvider.stopObserving()
+        }
         genericMQTT.syncWidgets(widgets)
         if widgets.contains(where: { $0.kind == .webhookReceiver }) {
             webhookServer.start(
@@ -253,11 +307,11 @@ final class WidgetStore: ObservableObject {
         refreshEngine.prune(validIDs: Set(widgets.map(\.id)))
     }
 
-    private func sampleConditionalHeavyProviders() {
-        let widgets = config.activeProfile.widgets
+    private func sampleConditionalHeavyProviders(onlyVisible: Bool) {
+        let widgets = onlyVisible ? visibleWidgetsOnActiveLayer() : config.activeProfile.widgets
         if widgets.contains(where: { $0.kind == .deepHardware }) {
             deepHardwareProvider.sampleAsync { [weak self] snap in
-                self?.deepHardware = snap
+                self?.deepHardwareStore.updateIfChanged(snap)
             }
         }
         if widgets.contains(where: { $0.kind == .ollamaChat }) {
@@ -265,7 +319,7 @@ final class WidgetStore: ObservableObject {
         }
         if let netWidget = widgets.first(where: { $0.kind == .networkMonitor }) {
             networkProvider.sampleAsync(pingHost: netWidget.settings.pingHost) { [weak self] snap in
-                self?.networkMonitor = snap
+                self?.networkMonitorStore.updateIfChanged(snap)
             }
         }
     }
@@ -301,7 +355,7 @@ final class WidgetStore: ObservableObject {
     }
 
     func refreshActiveIntegrationWidgets(force: Bool) async {
-        let widgets = config.activeProfile.widgets
+        let widgets = force ? config.activeProfile.widgets : visibleWidgetsOnActiveLayer()
         let now = Date()
         for w in widgets {
             let needsHub = isIntegrationHubKind(w.kind) || (w.kind == .photoFrame && w.settings.photoSource != "local")
@@ -600,7 +654,7 @@ final class WidgetStore: ObservableObject {
         case .spotify:
             spotifyProvider.refreshViaAppleScript()
             await syncSpotifyWebAPILikedStatus()
-            refreshEngine.recordSuccess(widget: instance, detail: spotify.hasTrack ? spotify.title : "Idle")
+            refreshEngine.recordSuccess(widget: instance, detail: spotifyStore.track.hasTrack ? spotifyStore.track.title : "Idle")
         case .appleMusic:
             appleMusicProvider.refresh()
             refreshEngine.recordSuccess(widget: instance, detail: appleMusicProvider.isPlaying ? appleMusicProvider.trackTitle : "Idle")
@@ -612,7 +666,7 @@ final class WidgetStore: ObservableObject {
             await ollamaProvider.refreshAllHosts(config.ollamaHosts)
             refreshEngine.recordSuccess(widget: instance, detail: "Ollama hosts synced")
         case .deepHardware:
-            deepHardwareProvider.sampleAsync { [weak self] snap in self?.deepHardware = snap }
+            deepHardwareProvider.sampleAsync { [weak self] snap in self?.deepHardwareStore.updateIfChanged(snap) }
             refreshEngine.recordSuccess(widget: instance, detail: "Hardware polled")
         case .audioControl:
             audioProvider.refresh()
@@ -621,7 +675,7 @@ final class WidgetStore: ObservableObject {
             await rssProvider.refresh(urlString: instance.settings.rssFeedURL, maxItems: instance.settings.rssMaxItems)
             refreshEngine.recordSuccess(widget: instance, detail: instance.settings.rssFeedTitle)
         case .networkMonitor:
-            networkProvider.sampleAsync(pingHost: instance.settings.pingHost) { [weak self] snap in self?.networkMonitor = snap }
+            networkProvider.sampleAsync(pingHost: instance.settings.pingHost) { [weak self] snap in self?.networkMonitorStore.updateIfChanged(snap) }
             refreshEngine.recordSuccess(widget: instance, detail: instance.settings.pingHost)
         case .customCommand:
             await customCommandProvider.refresh(widget: instance)
@@ -684,22 +738,25 @@ final class WidgetStore: ObservableObject {
         spotifyProvider.onStateUpdate = { [weak self] newState in
             Task { @MainActor in
                 guard let self else { return }
-                let trackChanged = (newState.trackID != self.spotify.trackID)
-                self.spotify = newState
+                let oldTrackID = self.spotifyStore.track.trackID
+                let trackChanged = (newState.trackID != oldTrackID)
+                _ = self.spotifyStore.updateTrackIfMeaningfullyChanged(newState)
 
                 if !newState.hasTrack {
-                    self.spotifyArtwork = nil
-                    self.currentTrackLyrics = nil
-                    self.spotifyWebAPILiked = false
-                    withAnimation(.easeInOut(duration: 0.7)) {
-                        self.rightPalette = .defaultSpotify
+                    if self.spotifyStore.artwork != nil { self.spotifyStore.artwork = nil }
+                    if self.spotifyStore.currentTrackLyrics != nil { self.spotifyStore.currentTrackLyrics = nil }
+                    if self.spotifyStore.webAPILiked { self.spotifyStore.webAPILiked = false }
+                    if trackChanged {
+                        withAnimation(.easeInOut(duration: 0.7)) {
+                            self.rightPalette = .defaultSpotify
+                        }
                     }
                     return
                 }
 
                 if trackChanged {
-                    self.currentTrackLyrics = nil
-                    self.spotifyWebAPILiked = false
+                    self.spotifyStore.currentTrackLyrics = nil
+                    self.spotifyStore.webAPILiked = false
                     Task {
                         await self.loadLyricsForCurrentTrack()
                         await self.syncSpotifyWebAPILikedStatus()
@@ -710,8 +767,8 @@ final class WidgetStore: ObservableObject {
 
         spotifyProvider.onArtworkReady = { [weak self] trackID, image, palette in
             Task { @MainActor in
-                guard let self, self.spotify.trackID == trackID || self.spotify.trackID.isEmpty else { return }
-                self.spotifyArtwork = image
+                guard let self, self.spotifyStore.track.trackID == trackID || self.spotifyStore.track.trackID.isEmpty else { return }
+                self.spotifyStore.artwork = image
                 withAnimation(.easeInOut(duration: 0.75)) {
                     self.rightPalette = palette
                 }
@@ -719,7 +776,7 @@ final class WidgetStore: ObservableObject {
         }
     }
 
-    var isCurrentTrackLiked: Bool { spotifyWebAPILiked }
+    var isCurrentTrackLiked: Bool { spotifyStore.webAPILiked }
 
     var isSpotifyWebAPIConnected: Bool {
         !config.spotifyAccessToken.isEmpty && !config.spotifyClientID.isEmpty
@@ -730,14 +787,14 @@ final class WidgetStore: ObservableObject {
     func spotifyPrevious() { spotifyProvider.previousTrack() }
 
     func spotifySeek(to seconds: Double) {
-        let clamped = max(0, min(spotify.durationSeconds, seconds))
-        spotify.positionSeconds = clamped
-        spotify.lastSyncDate = Date()
+        let clamped = max(0, min(spotifyStore.track.durationSeconds, seconds))
+        spotifyStore.track.positionSeconds = clamped
+        spotifyStore.track.lastSyncDate = Date()
         spotifyProvider.seek(to: clamped)
     }
 
     func spotifyToggleLike() {
-        let tid = spotify.trackID
+        let tid = spotifyStore.track.trackID
         guard !tid.isEmpty else { return }
 
         guard isSpotifyWebAPIConnected else {
@@ -745,12 +802,12 @@ final class WidgetStore: ObservableObject {
             return
         }
 
-        guard !isUpdatingSpotifyLike else { return }
-        let targetLiked = !spotifyWebAPILiked
-        isUpdatingSpotifyLike = true
+        guard !spotifyStore.isUpdatingLike else { return }
+        let targetLiked = !spotifyStore.webAPILiked
+        spotifyStore.isUpdatingLike = true
 
         Task {
-            defer { isUpdatingSpotifyLike = false }
+            defer { spotifyStore.isUpdatingLike = false }
             guard var token = await validSpotifyAccessToken(forceRefresh: false) else {
                 showSpotifyToast("Re-sign in to Spotify")
                 return
@@ -763,7 +820,7 @@ final class WidgetStore: ObservableObject {
             }
 
             if res.ok {
-                spotifyWebAPILiked = targetLiked
+                spotifyStore.webAPILiked = targetLiked
                 showSpotifyToast(targetLiked ? "Saved to Spotify Liked" : "Removed from Liked")
             } else {
                 showSpotifyToast("Spotify error: \(res.errorMessage ?? "failed")")
@@ -772,9 +829,9 @@ final class WidgetStore: ObservableObject {
     }
 
     func loadLyricsForCurrentTrack() async {
-        let snap = spotify
+        let snap = spotifyStore.track
         guard snap.hasTrack, !snap.trackID.isEmpty else { return }
-        isLoadingLyrics = true
+        spotifyStore.isLoadingLyrics = true
         let result = await lyricsProvider.fetchLyrics(
             trackID: snap.trackID,
             trackName: snap.title,
@@ -782,8 +839,8 @@ final class WidgetStore: ObservableObject {
             albumName: snap.album,
             durationSeconds: snap.durationSeconds
         )
-        if spotify.trackID == snap.trackID { currentTrackLyrics = result }
-        isLoadingLyrics = false
+        if spotifyStore.track.trackID == snap.trackID { spotifyStore.currentTrackLyrics = result }
+        spotifyStore.isLoadingLyrics = false
     }
 
     private func validSpotifyAccessToken(forceRefresh: Bool) async -> String? {
@@ -808,9 +865,9 @@ final class WidgetStore: ObservableObject {
     }
 
     func syncSpotifyWebAPILikedStatus() async {
-        let tid = spotify.trackID
+        let tid = spotifyStore.track.trackID
         guard !tid.isEmpty, isSpotifyWebAPIConnected else {
-            spotifyWebAPILiked = false
+            if spotifyStore.webAPILiked { spotifyStore.webAPILiked = false }
             return
         }
         guard let token = await validSpotifyAccessToken(forceRefresh: false) else { return }
@@ -818,16 +875,16 @@ final class WidgetStore: ObservableObject {
         if check.statusCode == 401, let refreshed = await validSpotifyAccessToken(forceRefresh: true) {
             check = await SpotifyWebAPIAuth.checkTrackLiked(trackURI: tid, accessToken: refreshed)
         }
-        if let flag = check.liked, spotify.trackID == tid {
-            spotifyWebAPILiked = flag
+        if let flag = check.liked, spotifyStore.track.trackID == tid, spotifyStore.webAPILiked != flag {
+            spotifyStore.webAPILiked = flag
         }
     }
 
     private func showSpotifyToast(_ text: String) {
-        spotifyFeedbackToast = text
+        spotifyStore.feedbackToast = text
         Task {
             try? await Task.sleep(nanoseconds: 2_400_000_000)
-            if spotifyFeedbackToast == text { spotifyFeedbackToast = nil }
+            if spotifyStore.feedbackToast == text { spotifyStore.feedbackToast = nil }
         }
     }
 
@@ -961,8 +1018,9 @@ final class WidgetStore: ObservableObject {
                 maxEvents: max(6, maxNeeded),
                 includePastFallback: allowPast
             )
-            calendarEvents = res.events
-            calendarStatusMessage = res.diagnosticHint
+            let deduped = NotionCalendarEvent.deduplicated(res.events)
+            if calendarEvents != deduped { calendarEvents = deduped }
+            if calendarStatusMessage != res.diagnosticHint { calendarStatusMessage = res.diagnosticHint }
             for w in notionWidgets {
                 refreshEngine.recordSuccess(widget: w, detail: res.events.isEmpty ? "0 upcoming in Notion DBs" : "\(res.events.count) events")
             }

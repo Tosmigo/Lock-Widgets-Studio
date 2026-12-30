@@ -86,8 +86,10 @@ struct AdaptiveGlassCard<Content: View>: View {
 
         ZStack(alignment: .top) {
             ZStack {
+                // Only apply an offscreen Metal content shadow in borderless floating mode
+                // (avoids expensive per-frame offscreen GPU shadow passes on every frosted card!)
                 content()
-                    .shadow(color: Color.black.opacity(isBorderless ? 0.65 : 0.42), radius: isBorderless ? 4 : 2, x: 0, y: 1)
+                    .shadow(color: isBorderless ? Color.black.opacity(0.65) : .clear, radius: isBorderless ? 4 : 0, x: 0, y: isBorderless ? 1 : 0)
                     .padding(EdgeInsets(top: padV, leading: padH, bottom: padV, trailing: padH))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .blur(radius: shouldRedact ? 18 : 0)
@@ -165,18 +167,23 @@ struct AdaptiveGlassCard<Content: View>: View {
             }
         }
         .onAppear {
-            if style.breathingGlowWhenActive {
-                withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) {
-                    breathePhase = true
-                }
-            }
+            updateBreathingAnimation()
         }
-        .onChange(of: style.breathingGlowWhenActive) { enabled in
-            if enabled {
-                withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) {
-                    breathePhase = true
-                }
-            } else {
+        .onChange(of: style.breathingGlowWhenActive) { _ in
+            updateBreathingAnimation()
+        }
+        .onChange(of: isActiveHighlight) { _ in
+            updateBreathingAnimation()
+        }
+    }
+
+    private func updateBreathingAnimation() {
+        if style.breathingGlowWhenActive && isActiveHighlight {
+            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) {
+                breathePhase = true
+            }
+        } else {
+            withAnimation(.default) {
                 breathePhase = false
             }
         }

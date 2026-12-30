@@ -504,7 +504,7 @@ final class ICalFeedProvider: ObservableObject {
         }
 
         events.sort { $0.startDate < $1.startDate }
-        return events
+        return NotionCalendarEvent.deduplicated(events)
     }
 
     nonisolated private static func unescapeICS(_ s: String) -> String {

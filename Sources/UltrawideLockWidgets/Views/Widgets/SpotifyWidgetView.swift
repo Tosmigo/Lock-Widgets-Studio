@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// Upgraded Spotify+ widget:
-/// - Interactive draggable scrubber slider to seek exact seconds
-/// - Real Spotify Liked Songs Heart button synced exclusively via Spotify Web API (`/v1/me/library`)
-/// - Compact Lyrics button (`quote.bubble`) that swaps the upper content IN-PLACE to live synced scrolling LRCLIB lyrics
+/// High-efficiency Spotify+ widget:
+/// - Observes `SpotifyStateStore` directly (zero coupling to `WidgetStore` high-frequency updates)
+/// - Track header, album art, and control buttons stay 100% STATIC unless track/play-state changes
+/// - Only the lightweight scrubber/lyrics region ticks via `TimelineView` — at 1.0s while playing
+///   (0.5s only when synced lyrics are open) and ZERO timer when paused/stopped!
 struct SpotifyWidgetView: View {
     @ObservedObject var store: WidgetStore
+    @ObservedObject var spotify: SpotifyStateStore
     let instance: WidgetInstance
     let style: BoxStyle
     let palette: DominantColorExtractor.AdaptivePalette
@@ -19,98 +21,118 @@ struct SpotifyWidgetView: View {
     private var textColor: Color { Color(hex: style.textColorHex) }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: store.spotify.isPlaying ? 0.5 : 10.0)) { context in
-            let track = store.spotify
-            let currentPos = isScrubbing ? scrubSeconds : track.interpolatedPosition(at: context.date)
+        let track = spotify.track
 
-            VStack(alignment: .leading, spacing: 8) {
-                if showLyrics && track.hasTrack {
-                    inlineLyricsView(playbackSeconds: currentPos)
-                } else {
-                    trackHeaderView(track: track)
+        VStack(alignment: .leading, spacing: 8) {
+            if showLyrics && track.hasTrack {
+                liveLyricsContainer(track: track)
+            } else {
+                trackHeaderView(track: track)
+            }
+
+            Spacer(minLength: 2)
+
+            if track.hasTrack && track.durationSeconds > 1 {
+                liveScrubberContainer(track: track)
+            }
+
+            // Bottom Control Row: Real Spotify Like | Prev / Play-Pause / Next | Lyrics Toggle
+            HStack(spacing: 6) {
+                if track.hasTrack {
+                    iconChip(
+                        symbol: spotify.isCurrentTrackLiked ? "heart.fill" : "heart",
+                        tint: spotify.isCurrentTrackLiked
+                            ? Color(red: 0.18, green: 0.85, blue: 0.44)
+                            : textColor.opacity(store.isSpotifyWebAPIConnected ? 0.78 : 0.40),
+                        highlighted: spotify.isCurrentTrackLiked,
+                        help: store.isSpotifyWebAPIConnected
+                            ? (spotify.isCurrentTrackLiked ? "Remove from Spotify Liked Songs" : "Save to Spotify Liked Songs")
+                            : "Sign in to Spotify Web API in Settings to sync Liked Songs"
+                    ) {
+                        store.spotifyToggleLike()
+                    }
+                    .disabled(spotify.isUpdatingLike)
                 }
 
-                Spacer(minLength: 2)
-
-                // Interactive Seek Slider + Timestamps
-                if track.hasTrack && track.durationSeconds > 1 {
-                    scrubberView(position: currentPos, duration: track.durationSeconds)
+                if let toast = spotify.feedbackToast {
+                    Text(toast)
+                        .font(.system(size: 10 * scale, weight: .semibold, design: design))
+                        .foregroundStyle(palette.highlight)
+                        .lineLimit(1)
+                        .transition(.opacity)
                 }
 
-                // Bottom Control Row: Real Spotify Like | Prev / Play-Pause / Next | Lyrics Toggle
+                Spacer(minLength: 4)
+
                 HStack(spacing: 6) {
-                    if track.hasTrack {
-                        iconChip(
-                            symbol: store.isCurrentTrackLiked ? "heart.fill" : "heart",
-                            tint: store.isCurrentTrackLiked
-                                ? Color(red: 0.18, green: 0.85, blue: 0.44)
-                                : textColor.opacity(store.isSpotifyWebAPIConnected ? 0.78 : 0.40),
-                            highlighted: store.isCurrentTrackLiked,
-                            help: store.isSpotifyWebAPIConnected
-                                ? (store.isCurrentTrackLiked ? "Remove from Spotify Liked Songs" : "Save to Spotify Liked Songs")
-                                : "Sign in to Spotify Web API in Settings to sync Liked Songs"
-                        ) {
-                            store.spotifyToggleLike()
-                        }
-                        .disabled(store.isUpdatingSpotifyLike)
+                    transportButton(symbol: "backward.fill", size: 10.5 * scale, circleSize: 26) {
+                        store.spotifyPrevious()
                     }
-
-                    if let toast = store.spotifyFeedbackToast {
-                        Text(toast)
-                            .font(.system(size: 10 * scale, weight: .semibold, design: design))
-                            .foregroundStyle(palette.highlight)
-                            .lineLimit(1)
-                            .transition(.opacity)
+                    transportButton(
+                        symbol: track.isPlaying ? "pause.fill" : "play.fill",
+                        size: 12.5 * scale,
+                        circleSize: 32,
+                        prominent: true
+                    ) {
+                        store.spotifyPlayPause()
                     }
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 6) {
-                        transportButton(symbol: "backward.fill", size: 10.5 * scale, circleSize: 26) {
-                            store.spotifyPrevious()
-                        }
-                        transportButton(
-                            symbol: track.isPlaying ? "pause.fill" : "play.fill",
-                            size: 12.5 * scale,
-                            circleSize: 32,
-                            prominent: true
-                        ) {
-                            store.spotifyPlayPause()
-                        }
-                        transportButton(symbol: "forward.fill", size: 10.5 * scale, circleSize: 26) {
-                            store.spotifyNext()
-                        }
+                    transportButton(symbol: "forward.fill", size: 10.5 * scale, circleSize: 26) {
+                        store.spotifyNext()
                     }
+                }
 
-                    Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-                    if track.hasTrack {
-                        iconChip(
-                            symbol: showLyrics ? "music.note" : "quote.bubble",
-                            tint: showLyrics ? palette.highlight : textColor.opacity(0.78),
-                            highlighted: showLyrics,
-                            help: showLyrics ? "Back to Track" : "Show Synced Lyrics"
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showLyrics.toggle()
-                            }
-                            if showLyrics && store.currentTrackLyrics == nil {
-                                Task { await store.loadLyricsForCurrentTrack() }
-                            }
+                if track.hasTrack {
+                    iconChip(
+                        symbol: showLyrics ? "music.note" : "quote.bubble",
+                        tint: showLyrics ? palette.highlight : textColor.opacity(0.78),
+                        highlighted: showLyrics,
+                        help: showLyrics ? "Back to Track" : "Show Synced Lyrics"
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showLyrics.toggle()
+                        }
+                        if showLyrics && spotify.currentTrackLyrics == nil {
+                            Task { await store.loadLyricsForCurrentTrack() }
                         }
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: - Isolated Dynamic Subviews (Zero Timer When Paused/Stopped!)
+
+    @ViewBuilder
+    private func liveScrubberContainer(track: SpotifyTrackState) -> some View {
+        if track.isPlaying && !isScrubbing {
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                scrubberView(position: track.interpolatedPosition(at: context.date), duration: track.durationSeconds)
+            }
+        } else {
+            scrubberView(position: isScrubbing ? scrubSeconds : track.positionSeconds, duration: track.durationSeconds)
         }
     }
 
-    // MARK: - Normal Track Info Header
+    @ViewBuilder
+    private func liveLyricsContainer(track: SpotifyTrackState) -> some View {
+        if track.isPlaying && !isScrubbing {
+            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                inlineLyricsView(playbackSeconds: track.interpolatedPosition(at: context.date))
+            }
+        } else {
+            inlineLyricsView(playbackSeconds: isScrubbing ? scrubSeconds : track.positionSeconds)
+        }
+    }
+
+    // MARK: - Static Track Info Header
 
     private func trackHeaderView(track: SpotifyTrackState) -> some View {
         HStack(alignment: .center, spacing: 11) {
             ZStack {
-                if let art = store.spotifyArtwork {
+                if let art = spotify.artwork {
                     Image(nsImage: art)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -120,7 +142,6 @@ struct SpotifyWidgetView: View {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
                         )
-                        .shadow(color: palette.primary.opacity(0.45), radius: 7, x: 0, y: 2)
                 } else {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(palette.primary.opacity(0.22))
@@ -173,7 +194,7 @@ struct SpotifyWidgetView: View {
         }
     }
 
-    // MARK: - Compact In-Place Synced Lyrics View (Zero Extra Box Height)
+    // MARK: - Compact In-Place Synced Lyrics View
 
     private func inlineLyricsView(playbackSeconds: Double) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -181,12 +202,12 @@ struct SpotifyWidgetView: View {
                 Image(systemName: "quote.bubble.fill")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(palette.highlight)
-                Text(store.spotify.title)
+                Text(spotify.track.title)
                     .font(.system(size: 10.5 * scale, weight: .bold, design: design))
                     .foregroundStyle(textColor.opacity(0.75))
                     .lineLimit(1)
                 Spacer()
-                if store.currentTrackLyrics?.status == .synced {
+                if spotify.currentTrackLyrics?.status == .synced {
                     Text("SYNCED")
                         .font(.system(size: 8.5, weight: .bold, design: .rounded))
                         .foregroundStyle(palette.highlight)
@@ -197,7 +218,7 @@ struct SpotifyWidgetView: View {
                 }
             }
 
-            if store.isLoadingLyrics {
+            if spotify.isLoadingLyrics {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini).scaleEffect(0.75)
                     Text("Fetching lyrics...")
@@ -205,7 +226,7 @@ struct SpotifyWidgetView: View {
                         .foregroundStyle(textColor.opacity(0.68))
                 }
                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .center)
-            } else if let result = store.currentTrackLyrics {
+            } else if let result = spotify.currentTrackLyrics {
                 switch result.status {
                 case .instrumental:
                     Text("♪ Instrumental track ♪")
@@ -294,7 +315,6 @@ struct SpotifyWidgetView: View {
                     Circle()
                         .fill(.white)
                         .frame(width: isScrubbing ? 11 : 8, height: isScrubbing ? 11 : 8)
-                        .shadow(color: .black.opacity(0.45), radius: 2)
                         .offset(x: max(0, min(width - 8, width * fraction - 4)))
                 }
                 .frame(maxHeight: .infinity)

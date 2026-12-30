@@ -236,11 +236,23 @@ struct WorldClocksWidgetView: View {
         }
     }
 
-    private func formatClock(tz: TimeZone, now: Date) -> (String, Bool, String) {
+    private static let world24Formatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "HH:mm"
+        return df
+    }()
+
+    private static let world12Formatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "h:mm a"
+        return df
+    }()
+
+    private func formatClock(tz: TimeZone, now: Date) -> (String, Bool, String) {
+        let df = instance.settings.use24HourClock ? Self.world24Formatter : Self.world12Formatter
         df.timeZone = tz
-        df.dateFormat = instance.settings.use24HourClock ? "HH:mm" : "h:mm a"
 
         var cal = Calendar.current
         cal.timeZone = tz

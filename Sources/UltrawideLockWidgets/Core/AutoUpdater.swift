@@ -80,11 +80,11 @@ public final class AutoUpdater: ObservableObject {
     public var onAvailableUpdateChanged: ((GitHubReleaseInfo?) -> Void)?
 
     public var currentVersionString: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.3.1"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.3.2"
     }
 
     public var currentVersion: SemanticVersion {
-        SemanticVersion(parsing: currentVersionString) ?? SemanticVersion(3, 3, 1)
+        SemanticVersion(parsing: currentVersionString) ?? SemanticVersion(3, 3, 2)
     }
 
     public var availableUpdate: GitHubReleaseInfo? {

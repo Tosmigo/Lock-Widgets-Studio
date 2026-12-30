@@ -316,12 +316,12 @@ final class BambuLabProvider: ObservableObject {
               let printObj = root["print"] as? [String: Any]
         else { return }
 
-        var t = telemetryBySerial[serial] ?? BambuPrinterTelemetry(serial: serial, name: serial, model: "Bambu")
+        let prev = telemetryBySerial[serial]
+        var t = prev ?? BambuPrinterTelemetry(serial: serial, name: serial, model: "Bambu")
         let previousSubtask = t.subtaskName
         let previousState = t.gcodeState
 
         t.isConnected = true
-        t.lastUpdated = Date()
 
         if let s = printObj["gcode_state"] as? String { t.gcodeState = s }
         if let sub = printObj["subtask_name"] as? String, !sub.isEmpty { t.subtaskName = sub }
@@ -364,7 +364,35 @@ final class BambuLabProvider: ObservableObject {
         }
 
         t.statusText = t.gcodeState.capitalized
-        telemetryBySerial[serial] = t
+
+        // Only trigger a SwiftUI redraw when a user-visible telemetry field actually changed
+        // (eliminates continuous 1Hz redraws from tiny ±0.1°C idle sensor jitter!)
+        let visiblyChanged: Bool
+        if let prev {
+            visiblyChanged = (
+                prev.isConnected != t.isConnected ||
+                prev.gcodeState != t.gcodeState ||
+                prev.subtaskName != t.subtaskName ||
+                prev.progressPercent != t.progressPercent ||
+                prev.remainingMinutes != t.remainingMinutes ||
+                prev.currentLayer != t.currentLayer ||
+                prev.totalLayers != t.totalLayers ||
+                Int(round(prev.nozzleTemp)) != Int(round(t.nozzleTemp)) ||
+                Int(round(prev.nozzleTarget)) != Int(round(t.nozzleTarget)) ||
+                Int(round(prev.bedTemp)) != Int(round(t.bedTemp)) ||
+                Int(round(prev.bedTarget)) != Int(round(t.bedTarget)) ||
+                Int(round(prev.chamberTemp)) != Int(round(t.chamberTemp)) ||
+                prev.speedLevel != t.speedLevel ||
+                prev.chamberLightOn != t.chamberLightOn ||
+                prev.amsTrays != t.amsTrays
+            )
+        } else {
+            visiblyChanged = true
+        }
+        if visiblyChanged {
+            t.lastUpdated = Date()
+            telemetryBySerial[serial] = t
+        }
 
         // Automatically invalidate & refresh the print thumbnail when a new print starts or state changes!
         let invalidated = Self.shouldInvalidateCover(

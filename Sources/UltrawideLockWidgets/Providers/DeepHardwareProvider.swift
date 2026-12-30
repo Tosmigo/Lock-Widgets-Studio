@@ -1,5 +1,6 @@
 import Foundation
 import IOBluetooth
+import IOKit
 
 struct BluetoothBatteryInfo: Identifiable, Equatable {
     var id: String { name }
@@ -21,8 +22,9 @@ struct DeepHardwareSnapshot: Equatable {
     var uptimeText: String = ""
 }
 
-/// Samples deep macOS hardware vitals: root disk usage, thermal state, battery temperature/cycles/wattage,
-/// system uptime, and connected Bluetooth peripheral battery levels.
+/// Zero-subprocess native IOKit hardware monitor: reads disk space, thermal state, SmartBattery
+/// temperature/cycles/wattage/health, uptime, and Bluetooth HID batteries directly via IOKit
+/// C APIs (`IOServiceGetMatchingServices` + `IORegistryEntryCreateCFProperties`) — NEVER spawns `ioreg`!
 final class DeepHardwareProvider {
     private let queue = DispatchQueue(label: "com.oscar.ultrawidelockwidgets.deephw", qos: .utility)
 
@@ -30,16 +32,16 @@ final class DeepHardwareProvider {
         queue.async {
             var snap = DeepHardwareSnapshot()
 
-            // 1. Disk Space
+            // 1. Disk Space (rounded to whole GB to avoid noisy redraws)
             if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: "/"),
                let total = attrs[.systemSize] as? NSNumber,
                let free = attrs[.systemFreeSize] as? NSNumber {
-                let totalGB = total.doubleValue / 1_000_000_000.0
+                let totalGB = round(total.doubleValue / 1_000_000_000.0)
                 let freeGB = free.doubleValue / 1_000_000_000.0
-                let usedGB = max(0, totalGB - freeGB)
+                let usedGB = round(max(0, totalGB - freeGB))
                 snap.diskTotalGB = totalGB
                 snap.diskUsedGB = usedGB
-                snap.diskPercent = totalGB > 0 ? min(100, (usedGB / totalGB) * 100.0) : 0
+                snap.diskPercent = totalGB > 0 ? round(min(100, (usedGB / totalGB) * 100.0)) : 0
             }
 
             // 2. Thermal State & Uptime
@@ -57,24 +59,10 @@ final class DeepHardwareProvider {
             let mins = (upSec % 3600) / 60
             snap.uptimeText = days > 0 ? "\(days)d \(hrs)h" : "\(hrs)h \(mins)m"
 
-            // 3. SmartBattery (temp, cycles, wattage, health) via ioreg
-            if let battText = Self.runCommand("/usr/sbin/ioreg", args: ["-rw0", "-c", "AppleSmartBattery"]) {
-                if let temp = Self.extractInt(key: "\"Temperature\" =", in: battText) {
-                    snap.batteryTempC = Double(temp) / 100.0
-                }
-                snap.batteryCycles = Self.extractInt(key: "\"CycleCount\" =", in: battText)
-                if let maxCap = Self.extractInt(key: "\"AppleRawMaxCapacity\" =", in: battText),
-                   let designCap = Self.extractInt(key: "\"DesignCapacity\" =", in: battText),
-                   designCap > 0 {
-                    snap.batteryHealthPercent = min(100, Int(round(Double(maxCap) / Double(designCap) * 100.0)))
-                }
-                if let mV = Self.extractInt(key: "\"Voltage\" =", in: battText),
-                   let mA = Self.extractSignedInt(key: "\"Amperage\" =", in: battText) {
-                    snap.batteryWatts = (Double(mV) * Double(mA)) / 1_000_000.0
-                }
-            }
+            // 3. SmartBattery (temp, cycles, wattage, health) via in-process IOKit (zero subprocesses!)
+            Self.readSmartBatteryIOKit(into: &snap)
 
-            // 4. Connected Bluetooth Peripherals + Battery %
+            // 4. Connected Bluetooth Peripherals + Battery % via in-process IOKit + IOBluetooth
             snap.bluetoothDevices = Self.sampleBluetoothDevices()
 
             DispatchQueue.main.async {
@@ -83,21 +71,60 @@ final class DeepHardwareProvider {
         }
     }
 
+    private static func readSmartBatteryIOKit(into snap: inout DeepHardwareSnapshot) {
+        let matching = IOServiceMatching("AppleSmartBattery")
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        guard service != 0 else { return }
+        defer { IOObjectRelease(service) }
+
+        var unmanagedProps: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(service, &unmanagedProps, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let props = unmanagedProps?.takeRetainedValue() as? [String: Any]
+        else { return }
+
+        if let temp = (props["Temperature"] as? NSNumber)?.intValue {
+            snap.batteryTempC = round((Double(temp) / 100.0) * 10.0) / 10.0
+        }
+        if let cycles = (props["CycleCount"] as? NSNumber)?.intValue {
+            snap.batteryCycles = cycles
+        }
+        if let maxCap = (props["AppleRawMaxCapacity"] as? NSNumber)?.intValue,
+           let designCap = (props["DesignCapacity"] as? NSNumber)?.intValue,
+           designCap > 0 {
+            snap.batteryHealthPercent = min(100, Int(round(Double(maxCap) / Double(designCap) * 100.0)))
+        }
+        if let mV = (props["Voltage"] as? NSNumber)?.intValue,
+           let mA = (props["Amperage"] as? NSNumber)?.intValue {
+            let watts = (Double(mV) * Double(mA)) / 1_000_000.0
+            snap.batteryWatts = round(watts * 10.0) / 10.0
+        }
+    }
+
     private static func sampleBluetoothDevices() -> [BluetoothBatteryInfo] {
         var byName: [String: BluetoothBatteryInfo] = [:]
 
-        // Parse Apple HID Bluetooth battery levels (Magic Mouse, Keyboards, Trackpads, etc.)
-        if let hidOut = runCommand("/usr/sbin/ioreg", args: ["-rn", "AppleDeviceManagementHIDEventService"]) {
-            let blocks = hidOut.components(separatedBy: "+-o ")
-            for block in blocks {
-                guard let name = extractQuotedString(key: "\"Product\" =", in: block), !name.isEmpty,
-                      let pct = extractInt(key: "\"BatteryPercent\" =", in: block)
-                else { continue }
-                byName[name] = BluetoothBatteryInfo(name: name, percent: pct, sfSymbol: symbolForDevice(name))
+        // Native in-process IOKit traversal of AppleDeviceManagementHIDEventService (Magic Mouse, Keyboards, Trackpads)
+        if let matching = IOServiceMatching("AppleDeviceManagementHIDEventService") {
+            var iterator: io_iterator_t = 0
+            if IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS {
+                defer { IOObjectRelease(iterator) }
+                var entry = IOIteratorNext(iterator)
+                while entry != 0 {
+                    defer {
+                        IOObjectRelease(entry)
+                        entry = IOIteratorNext(iterator)
+                    }
+                    var unmanagedProps: Unmanaged<CFMutableDictionary>?
+                    if IORegistryEntryCreateCFProperties(entry, &unmanagedProps, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                       let props = unmanagedProps?.takeRetainedValue() as? [String: Any],
+                       let name = props["Product"] as? String, !name.isEmpty,
+                       let pct = (props["BatteryPercent"] as? NSNumber)?.intValue {
+                        byName[name] = BluetoothBatteryInfo(name: name, percent: pct, sfSymbol: symbolForDevice(name))
+                    }
+                }
             }
         }
 
-        // Supplement with currently connected IOBluetooth devices (AirPods, speakers, controllers)
         if let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] {
             for dev in paired where dev.isConnected() {
                 let name = dev.name ?? "Bluetooth Device"
@@ -122,48 +149,5 @@ final class DeepHardwareProvider {
         if lower.contains("trackpad") { return "rectangle.and.hand.point.up.left.filled" }
         if lower.contains("controller") || lower.contains("xbox") || lower.contains("dualsense") { return "gamecontroller.fill" }
         return "dot.radiowaves.left.and.right"
-    }
-
-    private static func extractInt(key: String, in text: String) -> Int? {
-        guard let range = text.range(of: key) else { return nil }
-        let tail = text[range.upperBound...].prefix(32).trimmingCharacters(in: .whitespaces)
-        let digits = tail.prefix { $0.isNumber }
-        return Int(digits)
-    }
-
-    private static func extractSignedInt(key: String, in text: String) -> Int? {
-        guard let range = text.range(of: key) else { return nil }
-        let tail = text[range.upperBound...].prefix(32).trimmingCharacters(in: .whitespaces)
-        var s = ""
-        for ch in tail {
-            if (ch == "-" && s.isEmpty) || ch.isNumber { s.append(ch) }
-            else { break }
-        }
-        return Int(s)
-    }
-
-    private static func extractQuotedString(key: String, in text: String) -> String? {
-        guard let range = text.range(of: key) else { return nil }
-        let tail = text[range.upperBound...].prefix(80)
-        guard let firstQ = tail.firstIndex(of: "\"") else { return nil }
-        let afterFirst = tail[tail.index(after: firstQ)...]
-        guard let secondQ = afterFirst.firstIndex(of: "\"") else { return nil }
-        return String(afterFirst[..<secondQ])
-    }
-
-    private static func runCommand(_ path: String, args: [String]) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
-        proc.arguments = args
-        let out = Pipe()
-        proc.standardOutput = out
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            return String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
-        } catch {
-            return nil
-        }
     }
 }
