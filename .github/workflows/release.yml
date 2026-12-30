@@ -100,6 +100,8 @@ jobs:
               <string>Lock Widgets Studio displays your upcoming iCloud, Google, and Outlook events inside Calendar widgets.</string>
               <key>NSRemindersUsageDescription</key>
               <string>Lock Widgets Studio displays and lets you check off tasks in the Apple Reminders widget.</string>
+              <key>NSFaceIDUsageDescription</key>
+              <string>Lock Widgets Studio authenticates with Touch ID or your Mac password before disabling Privacy Mode.</string>
           </dict>
           </plist>
           EOF

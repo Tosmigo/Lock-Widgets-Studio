@@ -58,6 +58,7 @@ struct AdaptiveGlassCard<Content: View>: View {
     let palette: DominantColorExtractor.AdaptivePalette
     var isLockScreen: Bool = false
     var isStudioPreview: Bool = false
+    var isPrivacyModeBlur: Bool = false
     var isActiveHighlight: Bool = false
     var onManualRefresh: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
@@ -76,7 +77,9 @@ struct AdaptiveGlassCard<Content: View>: View {
         let padH = CGFloat(max(4, style.paddingHorizontal))
         let padV = CGFloat(max(4, style.paddingVertical))
         let isBorderless = (style.backgroundMode == .borderless)
-        let shouldRedact = isLockScreen && style.redactOnLockScreen
+        let isLockRedacted = !isStudioPreview && isLockScreen && style.redactOnLockScreen
+        let isPrivacyBlurred = !isStudioPreview && isPrivacyModeBlur
+        let shouldRedact = isPrivacyBlurred || isLockRedacted
         let effectiveCardOpacity: Double = (!isLockScreen && !isStudioPreview && style.hoverAutoDimEnabled && !isHovered)
             ? max(0.15, min(1.0, style.idleOpacity))
             : 1.0
@@ -87,19 +90,21 @@ struct AdaptiveGlassCard<Content: View>: View {
                     .shadow(color: Color.black.opacity(isBorderless ? 0.65 : 0.42), radius: isBorderless ? 4 : 2, x: 0, y: 1)
                     .padding(EdgeInsets(top: padV, leading: padH, bottom: padV, trailing: padH))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .blur(radius: shouldRedact ? 14 : 0)
+                    .blur(radius: shouldRedact ? 18 : 0)
+                    .allowsHitTesting(!shouldRedact)
 
                 if shouldRedact {
                     VStack(spacing: 5) {
-                        Image(systemName: "lock.shield.fill")
+                        Image(systemName: isPrivacyBlurred ? "eye.slash.fill" : "lock.shield.fill")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(palette.highlight)
-                        Text("Private on Lock Screen")
+                        Text(isPrivacyBlurred ? "Privacy Mode Active" : "Private on Lock Screen")
                             .font(.system(size: 11, weight: .semibold, design: style.fontStyle.swiftUIDesign))
-                            .foregroundStyle(.white.opacity(0.82))
+                            .foregroundStyle(.white.opacity(0.86))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black.opacity(0.28))
+                    .background(Color.black.opacity(0.36))
+                    .contentShape(Rectangle())
                 }
             }
             .background(backgroundLayer(clampedTint: clampedTint, clampedAlpha: clampedAlpha, radius: radius))

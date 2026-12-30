@@ -150,6 +150,7 @@ public enum ThemeEngine {
             }
             merged.hideHeader = instance.style.hideHeader || globalTheme.hideHeader
             merged.redactOnLockScreen = instance.style.redactOnLockScreen
+            merged.blurInPrivacyMode = instance.style.blurInPrivacyMode
             merged.hoverAutoDimEnabled = instance.style.hoverAutoDimEnabled || globalTheme.hoverAutoDimEnabled
             if instance.style.hoverAutoDimEnabled {
                 merged.idleOpacity = instance.style.idleOpacity
@@ -165,6 +166,29 @@ public enum ThemeEngine {
             return merged
         }
         return instance.style
+    }
+
+    /// Pure helper: determines whether a widget should be blurred by active Privacy Mode.
+    /// The Privacy Mode toggle widget itself is NEVER blurred, and Studio Mode previews stay clear.
+    public static func shouldBlurForPrivacyMode(
+        kind: WidgetKind,
+        style: BoxStyle,
+        isPrivacyModeEnabled: Bool,
+        isStudioPreview: Bool
+    ) -> Bool {
+        guard !isStudioPreview, kind != .privacyMode else { return false }
+        return isPrivacyModeEnabled && style.blurInPrivacyMode
+    }
+
+    /// Pure helper: determines whether a widget should be blurred by Lock-Screen Redaction.
+    public static func shouldBlurForLockRedaction(
+        kind: WidgetKind,
+        style: BoxStyle,
+        isLockScreen: Bool,
+        isStudioPreview: Bool
+    ) -> Bool {
+        guard !isStudioPreview, kind != .privacyMode else { return false }
+        return isLockScreen && style.redactOnLockScreen
     }
 
     /// Resolves the active AdaptivePalette for a widget box based on its explicit `colorSource` and `backgroundMode`.

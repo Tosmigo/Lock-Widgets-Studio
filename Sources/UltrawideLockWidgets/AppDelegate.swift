@@ -83,10 +83,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         GlobalHotkeyManager.shared.registerDefaults()
 
         setupMenuBar()
+        store.autoUpdater.onAvailableUpdateChanged = { [weak self] release in
+            self?.updateStatusItemBadge(availableRelease: release)
+        }
         windowManager.start()
         store.start()
 
-        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.2.0"
+        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.3.0"
         NSLog("[AppDelegate] Lock Widgets Studio v%@ started. SkyLight available=%d verifiedLevel=%d space=%d widgets=%d onboardingDone=%d",
               appVer,
               SkyLightOperator.shared.isAvailable ? 1 : 0,
@@ -95,10 +98,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
               store.config.activeProfile.widgets.count,
               store.config.hasCompletedOnboarding ? 1 : 0)
 
-        // First-run (or temporary v3.2.0 untouched-legacy-default cleanup) -> launch interactive Setup Assistant!
+        // Brand-new installation (or unfinished onboarding) -> launch interactive Setup Assistant reliably on top!
         if !store.config.hasCompletedOnboarding {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.openSetupAssistant(isFirstRun: true)
+            }
+            // Safety re-front after Gatekeeper / Finder launch handoff finishes
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+                guard let self, let win = self.setupAssistantWindow else { return }
+                NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+                NSApp.activate(ignoringOtherApps: true)
+                win.orderFrontRegardless()
+                win.makeKeyAndOrderFront(nil)
             }
         }
     }
@@ -154,6 +165,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             )
         )
         popover = pop
+    }
+
+    private func updateStatusItemBadge(availableRelease: GitHubReleaseInfo?) {
+        guard let button = statusItem?.button else { return }
+        if let rel = availableRelease {
+            let img = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "Update Available")
+            img?.isTemplate = true
+            button.image = img
+            button.toolTip = "Lock Widgets Studio — Update v\(rel.version.description) Available!"
+        } else {
+            let img = NSImage(systemSymbolName: "rectangle.inset.bottomleft.filled", accessibilityDescription: "Lock Widgets Studio")
+                ?? NSImage(systemSymbolName: "display", accessibilityDescription: "Lock Widgets Studio")
+            img?.isTemplate = true
+            button.image = img
+            button.toolTip = "Lock Widgets Studio (⌥⌘E to Customize)"
+        }
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -220,9 +247,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover?.performClose(nil)
         settingsWindow?.orderOut(nil)
 
+        // Promote to .regular while Setup Assistant is open so macOS GUARANTEES it appears front-and-center
+        // on first launch (even right after Gatekeeper / Finder double-click) with full keyboard focus!
+        NSApp.setActivationPolicy(.regular)
+
         if let existing = setupAssistantWindow {
-            existing.makeKeyAndOrderFront(nil)
+            NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
             NSApp.activate(ignoringOtherApps: true)
+            existing.orderFrontRegardless()
+            existing.makeKeyAndOrderFront(nil)
             return
         }
 
@@ -245,14 +278,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             }
         )
         setupAssistantWindow = panel
-        panel.makeKeyAndOrderFront(nil)
+        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
         NSApp.activate(ignoringOtherApps: true)
+        panel.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
+        NSLog("[AppDelegate] Opened Setup Assistant window (isFirstRun=%d, visible=%d)", isFirstRun ? 1 : 0, panel.isVisible ? 1 : 0)
     }
 
     private func closeSetupAssistant() {
         setupAssistantWindow?.orderOut(nil)
         setupAssistantWindow?.close()
         setupAssistantWindow = nil
+        if settingsWindow?.isVisible != true {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

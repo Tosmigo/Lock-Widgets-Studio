@@ -25,6 +25,8 @@ let package = Package(
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("Security"),
+                .linkedFramework("LocalAuthentication"),
+                .linkedFramework("OpenDirectory"),
                 .linkedFramework("EventKit"),
                 .linkedFramework("WebKit")
             ]

@@ -402,3 +402,167 @@ struct QuickLauncherWidgetView: View {
         }
     }
 }
+
+// MARK: - 15. Interactive Privacy Mode Toggle Widget (Desktop & SkyLight Lock Screen + Touch ID / Mac Password Unlock)
+
+struct PrivacyModeWidgetView: View {
+    @ObservedObject var store: WidgetStore
+    @ObservedObject var privacy: PrivacyModeManager
+    let instance: WidgetInstance
+    let style: BoxStyle
+    let palette: DominantColorExtractor.AdaptivePalette
+    let isLockScreen: Bool
+
+    @State private var passwordInput: String = ""
+
+    private var scale: CGFloat { CGFloat(style.fontScale) }
+    private var design: Font.Design { style.fontStyle.swiftUIDesign }
+    private var textColor: Color { Color(hex: style.textColorHex) }
+    private var isEnabled: Bool { store.config.isPrivacyModeEnabled }
+    private var protectedCount: Int { store.protectedPrivacyWidgetCount }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !style.hideHeader {
+                HStack(spacing: 6) {
+                    Image(systemName: isEnabled ? "eye.slash.fill" : "eye.fill")
+                        .font(.system(size: 11 * scale, weight: .bold))
+                        .foregroundStyle(isEnabled ? Color.orange : palette.highlight)
+                    Text(instance.customTitle.isEmpty ? "PRIVACY MODE" : instance.customTitle.uppercased())
+                        .font(.system(size: 10 * scale, weight: .bold, design: design))
+                        .tracking(0.8)
+                        .foregroundStyle(textColor.opacity(style.secondaryTextOpacity))
+                        .lineLimit(1)
+                    Spacer()
+                    Text(isEnabled ? "\(protectedCount) HIDDEN" : "\(protectedCount) MARKED")
+                        .font(.system(size: 8.8 * scale, weight: .bold, design: design))
+                        .foregroundStyle(isEnabled ? .black : textColor.opacity(0.75))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(isEnabled ? Color.orange : Color.white.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+
+            if isEnabled && privacy.showLockScreenPasswordPrompt {
+                // Inline Mac User Password Unlock (used on Lock Screen when Touch ID / system modal isn't interactive)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        SecureField("Mac user password…", text: $passwordInput)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5 * scale, design: design))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.45))
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.orange.opacity(0.55), lineWidth: 1))
+                            .onSubmit { submitPassword() }
+
+                        Button {
+                            submitPassword()
+                        } label: {
+                            Image(systemName: "lock.open.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.black)
+                                .frame(width: 26, height: 26)
+                                .background(Color.orange)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(privacy.isAuthenticating || passwordInput.isEmpty)
+
+                        Button {
+                            passwordInput = ""
+                            privacy.cancelInlinePasswordPrompt()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .frame(width: 24, height: 26)
+                                .background(Color.white.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let err = privacy.authErrorMessage {
+                        Text(err)
+                            .font(.system(size: 9.5 * scale, weight: .semibold, design: design))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    }
+                }
+            } else {
+                HStack(spacing: 9) {
+                    Button {
+                        store.togglePrivacyMode(fromLockScreen: isLockScreen)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: isEnabled ? (privacy.hasBiometricsAvailable ? "touchid" : "lock.fill") : "eye.slash.fill")
+                                .font(.system(size: 15 * scale, weight: .bold))
+                                .foregroundStyle(isEnabled ? .black : textColor)
+                                .frame(width: 30, height: 30)
+                                .background(isEnabled ? Color.orange : palette.highlight.opacity(0.28))
+                                .clipShape(Circle())
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(isEnabled ? (privacy.isAuthenticating ? "Authenticating…" : "Privacy Active") : "Privacy Off")
+                                    .font(.system(size: 12.5 * scale, weight: .bold, design: design))
+                                    .foregroundStyle(textColor)
+                                    .lineLimit(1)
+                                Text(isEnabled
+                                     ? "Click to unlock (\(privacy.biometryLabel))"
+                                     : (protectedCount == 0 ? "Pick widgets in Settings → Privacy" : "Tap to blur \(protectedCount) private widget\(protectedCount == 1 ? "" : "s")"))
+                                    .font(.system(size: 9.6 * scale, weight: .medium, design: design))
+                                    .foregroundStyle(isEnabled ? Color.orange.opacity(0.92) : textColor.opacity(0.65))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 2)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(isEnabled ? Color.orange.opacity(0.18) : Color.white.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(isEnabled ? Color.orange.opacity(0.65) : Color.white.opacity(0.14), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(privacy.isAuthenticating)
+
+                    // On Lock Screen, offer a direct Mac Password button right beside Touch ID unlock
+                    if isEnabled && isLockScreen && store.isActuallyScreenLocked {
+                        Button {
+                            privacy.openInlinePasswordPrompt()
+                        } label: {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(width: 30, height: 34)
+                                .background(Color.white.opacity(0.14))
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Unlock with Mac Password")
+                    }
+                }
+
+                if let err = privacy.authErrorMessage {
+                    Text(err)
+                        .font(.system(size: 9.5 * scale, weight: .medium, design: design))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    }
+
+    private func submitPassword() {
+        let entered = passwordInput
+        passwordInput = ""
+        privacy.submitInlinePassword(entered)
+    }
+}

@@ -13,7 +13,7 @@ REMOTE_TMP="ulw_build_tmp"
 BIN_NAME="UltrawideLockWidgets"
 
 APP_DISPLAY_NAME="Lock Widgets Studio"
-APP_VERSION="${APP_VERSION:-3.2.0}"
+APP_VERSION="${APP_VERSION:-3.3.0}"
 BUNDLE_ID="com.oscar.ultrawidelockwidgets"
 INSTALL_DIR="$HOME/Applications"
 APP_BUNDLE="$INSTALL_DIR/$APP_DISPLAY_NAME.app"
@@ -122,6 +122,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <string>Lock Widgets Studio displays your upcoming iCloud, Google, and Outlook events inside Calendar widgets.</string>
     <key>NSRemindersUsageDescription</key>
     <string>Lock Widgets Studio displays and lets you check off tasks in the Apple Reminders widget.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Lock Widgets Studio authenticates with Touch ID or your Mac password before disabling Privacy Mode.</string>
 </dict>
 </plist>
 EOF

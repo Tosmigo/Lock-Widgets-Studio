@@ -22,6 +22,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Identifiable {
     case scratchpad
     case multiCountdown
     case quotesBanner
+    case privacyMode
 
     // Smart Home, IoT & Energy
     case homeAssistant
@@ -97,6 +98,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Identifiable {
         case .scratchpad: return "Sticky Scratchpad"
         case .multiCountdown: return "Multi-Countdown"
         case .quotesBanner: return "Quotes & Focus Banner"
+        case .privacyMode: return "Privacy Mode Toggle"
 
         case .homeAssistant: return "Home Assistant"
         case .smartLightControl: return "Smart Lights & Plugs (Hue/Shelly…)"
@@ -165,6 +167,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Identifiable {
         case .scratchpad: return "Multi-line sticky note with one-click copy"
         case .multiCountdown: return "Track multiple deadlines, exams & trips"
         case .quotesBanner: return "Custom focus banner or rotating quotes"
+        case .privacyMode: return "Blur selected private widgets on Desktop & Lock Screen • Touch ID / Password to unlock"
 
         case .homeAssistant: return "Live sensors + interactive switches, lights & climate"
         case .smartLightControl: return "Philips Hue, Shelly, WLED, Govee, Nanoleaf, SwitchBot, SmartThings"
@@ -233,6 +236,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Identifiable {
         case .scratchpad: return "note.text"
         case .multiCountdown: return "hourglass"
         case .quotesBanner: return "quote.opening"
+        case .privacyMode: return "eye.slash.circle.fill"
 
         case .homeAssistant: return "house.fill"
         case .smartLightControl: return "lightbulb.led.fill"
@@ -286,7 +290,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .customCommand, .webhookReceiver, .mqttClient, .icalCalendar, .rssFeed, .htmlEmbed:
             return .universalConnectors
-        case .clock, .weather, .airQuality, .notionCalendar, .appleCalendar, .appleReminders, .todoCountdown, .taskIntegration, .inboxMonitor, .photoFrame, .commuteDelivery, .worldClocks, .miniCalendar, .scratchpad, .multiCountdown, .quotesBanner:
+        case .clock, .weather, .airQuality, .notionCalendar, .appleCalendar, .appleReminders, .todoCountdown, .taskIntegration, .inboxMonitor, .photoFrame, .commuteDelivery, .worldClocks, .miniCalendar, .scratchpad, .multiCountdown, .quotesBanner, .privacyMode:
             return .essentialsAndProductivity
         case .homeAssistant, .smartLightControl, .genericCamera, .energyEV:
             return .smartHomeAndIoT
@@ -341,6 +345,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Identifiable {
         case .networkMonitor: return CGSize(width: 330, height: 138)
         case .photoFrame: return CGSize(width: 300, height: 210)
         case .quotesBanner: return CGSize(width: 420, height: 96)
+        case .privacyMode: return CGSize(width: 270, height: 108)
         case .customCommand, .webhookReceiver, .mqttClient: return CGSize(width: 340, height: 156)
         case .htmlEmbed: return CGSize(width: 380, height: 240)
         }
@@ -348,8 +353,8 @@ public enum WidgetKind: String, Codable, CaseIterable, Identifiable {
 
     public var minimumSize: CGSize {
         switch self {
-        case .systemStats, .caffeine, .quotesBanner:
-            return CGSize(width: 210, height: 60)
+        case .systemStats, .caffeine, .quotesBanner, .privacyMode:
+            return CGSize(width: 205, height: 64)
         case .clock, .weather, .audioControl, .quickLauncher:
             return CGSize(width: 220, height: 84)
         case .spotify, .appleMusic, .bambuLab, .printer3D, .ollamaChat, .aiCloudChat, .miniCalendar, .htmlEmbed:
@@ -360,7 +365,7 @@ public enum WidgetKind: String, Codable, CaseIterable, Identifiable {
     }
 
     public var supportsDesktopKeyboardInput: Bool {
-        self == .ollamaChat || self == .aiCloudChat || self == .scratchpad || self == .htmlEmbed
+        self == .ollamaChat || self == .aiCloudChat || self == .scratchpad || self == .htmlEmbed || self == .privacyMode
     }
 }
 
@@ -532,6 +537,7 @@ public struct BoxStyle: Codable, Equatable {
     // v3 Rich Per-Box Customizations
     public var hideHeader: Bool = false
     public var redactOnLockScreen: Bool = false
+    public var blurInPrivacyMode: Bool = false
     public var hoverAutoDimEnabled: Bool = false
     public var idleOpacity: Double = 0.45
     public var backgroundImagePath: String = ""
@@ -570,6 +576,7 @@ public struct BoxStyle: Codable, Equatable {
         fontScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) ?? d.fontScale
         hideHeader = try c.decodeIfPresent(Bool.self, forKey: .hideHeader) ?? d.hideHeader
         redactOnLockScreen = try c.decodeIfPresent(Bool.self, forKey: .redactOnLockScreen) ?? d.redactOnLockScreen
+        blurInPrivacyMode = try c.decodeIfPresent(Bool.self, forKey: .blurInPrivacyMode) ?? d.blurInPrivacyMode
         hoverAutoDimEnabled = try c.decodeIfPresent(Bool.self, forKey: .hoverAutoDimEnabled) ?? d.hoverAutoDimEnabled
         idleOpacity = try c.decodeIfPresent(Double.self, forKey: .idleOpacity) ?? d.idleOpacity
         backgroundImagePath = try c.decodeIfPresent(String.self, forKey: .backgroundImagePath) ?? d.backgroundImagePath

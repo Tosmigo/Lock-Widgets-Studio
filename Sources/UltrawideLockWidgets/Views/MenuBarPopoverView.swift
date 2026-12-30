@@ -151,6 +151,24 @@ struct MenuBarPopoverView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
 
+                HStack {
+                    Label(
+                        store.config.isPrivacyModeEnabled
+                            ? "Privacy Mode ON (\(store.protectedPrivacyWidgetCount) blurred)"
+                            : "Privacy Mode Off",
+                        systemImage: store.config.isPrivacyModeEnabled ? "eye.slash.fill" : "eye"
+                    )
+                    .font(.system(size: 12, weight: store.config.isPrivacyModeEnabled ? .semibold : .medium))
+                    .foregroundStyle(store.config.isPrivacyModeEnabled ? .orange : .primary)
+                    Spacer()
+                    Button(store.config.isPrivacyModeEnabled ? "Unlock…" : "Hide") {
+                        store.togglePrivacyMode(fromLockScreen: false)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                    .tint(store.config.isPrivacyModeEnabled ? .orange : .secondary)
+                }
+
                 if caffeine.isActive {
                     HStack {
                         Label("Keep Awake: \(caffeine.remainingText(at: Date()))", systemImage: "cup.and.saucer.fill")

@@ -69,6 +69,7 @@ public struct AppConfig: Codable, Equatable {
     public var profiles: [LayoutProfile] = []
     public var activeProfileID: UUID = UUID()
     public var hasCompletedOnboarding: Bool = false
+    public var isPrivacyModeEnabled: Bool = false
     public var showOnDesktopWhenUnlocked: Bool = true
     public var snapToGrid: Bool = true
     public var gridSize: Double = 12
@@ -118,18 +119,12 @@ public struct AppConfig: Codable, Equatable {
         TodoItem(title: "Drag Add Widgets & Inspector onto either screen")
     ]
 
-    public init(emptyForOnboarding: Bool = false) {
-        if emptyForOnboarding {
-            let emptyProfile = LayoutProfile(name: "My Setup", globalTheme: BoxStyle(), widgets: [])
-            self.profiles = [emptyProfile]
-            self.activeProfileID = emptyProfile.id
-            self.hasCompletedOnboarding = false
-        } else {
-            let defaultProfile = Self.makeDefaultProfile()
-            self.profiles = [defaultProfile]
-            self.activeProfileID = defaultProfile.id
-            self.hasCompletedOnboarding = false
-        }
+    public init() {
+        let emptyProfile = LayoutProfile(name: "My Setup", globalTheme: BoxStyle(), widgets: [])
+        self.profiles = [emptyProfile]
+        self.activeProfileID = emptyProfile.id
+        self.hasCompletedOnboarding = false
+        self.isPrivacyModeEnabled = false
     }
 
     public init(from decoder: Decoder) throws {
@@ -153,9 +148,10 @@ public struct AppConfig: Codable, Equatable {
             activeProfileID = profiles[0].id
         }
 
-        // Existing configs prior to v3.2.0 won't have `hasCompletedOnboarding` key yet;
-        // default to `true` unless the temporary v3.2.0 detector sees the untouched LG-2560 default layout.
+        // Existing pre-v3.2 configs without `hasCompletedOnboarding` key default to `true`
+        // so returning users keep their custom layouts uninterrupted. Brand-new installs write `false`.
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
+        isPrivacyModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .isPrivacyModeEnabled) ?? false
 
         showOnDesktopWhenUnlocked = try c.decodeIfPresent(Bool.self, forKey: .showOnDesktopWhenUnlocked) ?? d.showOnDesktopWhenUnlocked
         snapToGrid = try c.decodeIfPresent(Bool.self, forKey: .snapToGrid) ?? d.snapToGrid
@@ -212,90 +208,10 @@ public struct AppConfig: Codable, Equatable {
         set { profiles[activeProfileIndex] = newValue }
     }
 
-    // MARK: - TEMPORARY v3.2.0 DEFAULT LAYOUT DETECTOR (REMOVE COMPLETELY IN NEXT UPDATE v3.2.1+ ALONG WITH makeDefaultProfile!)
-
-    /// Detects whether an existing saved configuration is still strictly on the untouched legacy
-    /// 6-widget LG ULTRAWIDE (2560×1080) default layout. Returns `false` if the user moved, resized,
-    /// added, removed, or renamed ANY widget or profile so custom layouts are 100% preserved!
-    public static func isUntouchedLegacyDefaultLayout(_ config: AppConfig) -> Bool {
-        guard config.profiles.count == 1 else { return false }
-        let profile = config.profiles[0]
-        guard profile.name == "Default", profile.widgets.count == 6 else { return false }
-
-        let expected: [WidgetKind: (x: Double, y: Double, w: Double, h: Double)] = [
-            .notionCalendar: (28, 28, 382, 164),
-            .weather:        (28, 202, 382, 96),
-            .clock:          (28, 308, 382, 106),
-            .systemStats:    (2150, 28, 382, 64),
-            .todoCountdown:  (2150, 102, 382, 186),
-            .spotify:        (2150, 298, 382, 158)
-        ]
-
-        var matchedKinds: Set<WidgetKind> = []
-        for w in profile.widgets {
-            guard w.displayName == "LG ULTRAWIDE",
-                  let exp = expected[w.kind],
-                  !matchedKinds.contains(w.kind),
-                  abs(w.x - exp.x) <= 1.5,
-                  abs(w.y - exp.y) <= 1.5,
-                  abs(w.width - exp.w) <= 1.5,
-                  abs(w.height - exp.h) <= 1.5
-            else {
-                return false
-            }
-            matchedKinds.insert(w.kind)
-        }
-        return matchedKinds.count == 6
-    }
-
-    /// Applies the one-time v3.2.0 cleanup: clears legacy default widgets and enables Setup Assistant ONLY
-    /// for untouched legacy default layouts; leaves all customized layouts completely untouched!
-    public static func applyTemporaryV320DefaultCleanupIfNeeded(_ config: inout AppConfig) -> Bool {
-        guard isUntouchedLegacyDefaultLayout(config) else { return false }
-        config.profiles[0].name = "My Setup"
-        config.profiles[0].widgets = []
-        config.hasCompletedOnboarding = false
-        return true
-    }
-
-    // TODO(v3.2.1): Exterminate `makeDefaultProfile` & `isUntouchedLegacyDefaultLayout` completely in the next release!
-    public static func makeDefaultProfile(
-        displayName: String = "LG ULTRAWIDE",
-        screenWidth: Double = 2560,
-        marginX: Double = 28,
-        marginBottom: Double = 28,
-        columnWidth: Double = 382,
-        globalTheme: BoxStyle = BoxStyle(),
-        clockSettings: WidgetSpecificSettings = WidgetSpecificSettings(),
-        weatherSettings: WidgetSpecificSettings = WidgetSpecificSettings(),
-        notionSettings: WidgetSpecificSettings = WidgetSpecificSettings()
-    ) -> LayoutProfile {
-        let gap: Double = 10
-        let leftX = marginX
-        let rightX = max(marginX + columnWidth + 40, screenWidth - columnWidth - marginX)
-
-        let notionH: Double = 164
-        let weatherH: Double = 96
-        let clockH: Double = 106
-
-        let notion = WidgetInstance(kind: .notionCalendar, displayName: displayName, x: leftX, y: marginBottom, width: columnWidth, height: notionH, zIndex: 1, settings: notionSettings)
-        let weather = WidgetInstance(kind: .weather, displayName: displayName, x: leftX, y: marginBottom + notionH + gap, width: columnWidth, height: weatherH, zIndex: 2, settings: weatherSettings)
-        let clock = WidgetInstance(kind: .clock, displayName: displayName, x: leftX, y: marginBottom + notionH + gap + weatherH + gap, width: columnWidth, height: clockH, zIndex: 3, settings: clockSettings)
-
-        let sysH: Double = 64
-        let todoH: Double = 186
-        let spotifyH: Double = 158
-
-        let system = WidgetInstance(kind: .systemStats, displayName: displayName, x: rightX, y: marginBottom, width: columnWidth, height: sysH, zIndex: 4)
-        let todo = WidgetInstance(kind: .todoCountdown, displayName: displayName, x: rightX, y: marginBottom + sysH + gap, width: columnWidth, height: todoH, zIndex: 5)
-        let spotify = WidgetInstance(kind: .spotify, displayName: displayName, x: rightX, y: marginBottom + sysH + gap + todoH + gap, width: columnWidth, height: spotifyH, zIndex: 6)
-
-        return LayoutProfile(name: "Default", globalTheme: globalTheme, widgets: [clock, weather, notion, spotify, todo, system])
-    }
-
     private static func migrateFromV1(_ v1: LegacyAppConfigV1) -> AppConfig {
         var cfg = AppConfig()
         cfg.schemaVersion = 3
+        cfg.hasCompletedOnboarding = true
         cfg.showOnDesktopWhenUnlocked = v1.showOnDesktopWhenUnlocked ?? true
         cfg.notionToken = v1.notionToken ?? ""
         cfg.notionDatabases = v1.notionDatabases ?? []
@@ -306,29 +222,28 @@ public struct AppConfig: Codable, Equatable {
         theme.backgroundOpacity = v1.glassBackgroundOpacity ?? 0.56
         theme.tintStrength = v1.glassTintStrength ?? 0.22
 
-        var clockSet = WidgetSpecificSettings()
-        clockSet.use24HourClock = v1.use24HourClock ?? true
-        clockSet.showSeconds = v1.showSeconds ?? true
-
-        var weatherSet = WidgetSpecificSettings()
-        weatherSet.weatherCity = v1.weatherCity ?? "Madrid"
-        weatherSet.weatherLatitude = v1.weatherLatitude ?? 40.4168
-        weatherSet.weatherLongitude = v1.weatherLongitude ?? -3.7038
-        weatherSet.temperatureUnit = v1.temperatureUnit ?? "C"
-
-        var notionSet = WidgetSpecificSettings()
-        notionSet.maxEvents = v1.maxCalendarEvents ?? 5
-
-        let profile = makeDefaultProfile(
-            displayName: v1.targetDisplayName ?? "LG ULTRAWIDE",
-            marginX: v1.edgeMarginX ?? 28,
-            marginBottom: v1.edgeMarginBottom ?? 28,
-            columnWidth: v1.columnWidth ?? 382,
-            globalTheme: theme,
-            clockSettings: clockSet,
-            weatherSettings: weatherSet,
-            notionSettings: notionSet
+        let displayName = v1.targetDisplayName ?? "Main Display"
+        let screen = StudioScreenDescriptor(name: displayName, frame: CGRect(x: 0, y: 0, width: 2560, height: 1080))
+        var widgets = SetupLayoutEngine.generateWidgets(
+            kinds: [.clock, .weather, .notionCalendar, .spotify, .todoCountdown, .systemStats],
+            layoutStyle: .bottomCorners,
+            screens: [screen],
+            visibility: .both,
+            weatherCity: v1.weatherCity ?? "Madrid",
+            weatherLat: v1.weatherLatitude ?? 40.4168,
+            weatherLon: v1.weatherLongitude ?? -3.7038,
+            temperatureUnit: v1.temperatureUnit ?? "C"
         )
+        for i in widgets.indices {
+            if widgets[i].kind == .clock {
+                widgets[i].settings.use24HourClock = v1.use24HourClock ?? true
+                widgets[i].settings.showSeconds = v1.showSeconds ?? true
+            } else if widgets[i].kind == .notionCalendar {
+                widgets[i].settings.maxEvents = v1.maxCalendarEvents ?? 5
+            }
+        }
+
+        let profile = LayoutProfile(name: "Migrated Setup", globalTheme: theme, widgets: widgets)
         cfg.profiles = [profile]
         cfg.activeProfileID = profile.id
         return cfg
@@ -357,7 +272,8 @@ public final class ConfigStore {
     public init(directory: URL? = nil) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         // Keep reading from existing UltrawideLockWidgets support directory so all saved credentials & layouts carry over seamlessly!
-        let dir = directory ?? base.appendingPathComponent("UltrawideLockWidgets", isDirectory: true)
+        let envDir = ProcessInfo.processInfo.environment["LWS_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        let dir = directory ?? envDir ?? base.appendingPathComponent("UltrawideLockWidgets", isDirectory: true)
         appSupportDirectory = dir
         configURL = dir.appendingPathComponent("config.json")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -365,35 +281,27 @@ public final class ConfigStore {
 
     public func load() -> AppConfig {
         guard let data = try? Data(contentsOf: configURL) else {
-            // Brand-new installation: start with an empty canvas and launch the Setup Assistant!
-            let fresh = AppConfig(emptyForOnboarding: true)
+            // Brand-new installation: start with a clean empty canvas and automatically launch the Setup Assistant!
+            let fresh = AppConfig()
             save(fresh)
             return fresh
         }
 
         do {
-            var decoded = try decoder.decode(AppConfig.self, from: data)
-            var shouldSave = false
+            let decoded = try decoder.decode(AppConfig.self, from: data)
 
             if let rawObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                (rawObj["schemaVersion"] as? Int ?? 1) < 3 {
                 NSLog("[ConfigStore] Migrated config.json to v3 (all credentials & layouts preserved)")
-                shouldSave = true
+                save(decoded)
             }
 
-            // TEMPORARY v3.2.0 cleanup: wipe untouched legacy LG-2560 default layout and open Setup Assistant
-            if AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&decoded) {
-                NSLog("[ConfigStore] Detected untouched legacy LG-2560 default layout — cleared widgets to launch Setup Assistant.")
-                shouldSave = true
-            }
-
-            if shouldSave { save(decoded) }
             return decoded
         } catch {
-            NSLog("[ConfigStore] Decode failed (%@), creating backup and loading defaults", error.localizedDescription)
+            NSLog("[ConfigStore] Decode failed (%@), creating backup and starting clean onboarding", error.localizedDescription)
             let backup = appSupportDirectory.appendingPathComponent("config.backup.\(Int(Date().timeIntervalSince1970)).json")
             try? data.write(to: backup)
-            let fresh = AppConfig(emptyForOnboarding: true)
+            let fresh = AppConfig()
             save(fresh)
             return fresh
         }

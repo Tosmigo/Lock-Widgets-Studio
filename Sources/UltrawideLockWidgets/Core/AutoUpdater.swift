@@ -68,17 +68,23 @@ public final class AutoUpdater: ObservableObject {
     nonisolated public static let repoWebURL = "https://github.com/Tosmigo/Lock-Widgets-Studio"
     nonisolated public static let releasesWebURL = "https://github.com/Tosmigo/Lock-Widgets-Studio/releases"
     nonisolated public static let latestReleaseAPIURL = "https://api.github.com/repos/Tosmigo/Lock-Widgets-Studio/releases/latest"
+    nonisolated public static let checkIntervalSeconds: TimeInterval = 3 * 3600 // Check every 3 hours
+    nonisolated private static let lastCheckDefaultsKey = "lws_last_update_check_ts"
 
-    @Published public var state: AutoUpdateState = .idle
+    @Published public var state: AutoUpdateState = .idle {
+        didSet { onAvailableUpdateChanged?(availableUpdate) }
+    }
     @Published public var latestRelease: GitHubReleaseInfo? = nil
     @Published public var lastCheckedAt: Date? = nil
 
+    public var onAvailableUpdateChanged: ((GitHubReleaseInfo?) -> Void)?
+
     public var currentVersionString: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.2.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.3.0"
     }
 
     public var currentVersion: SemanticVersion {
-        SemanticVersion(parsing: currentVersionString) ?? SemanticVersion(3, 2, 0)
+        SemanticVersion(parsing: currentVersionString) ?? SemanticVersion(3, 3, 0)
     }
 
     public var availableUpdate: GitHubReleaseInfo? {
@@ -93,60 +99,118 @@ public final class AutoUpdater: ObservableObject {
         }
     }
 
-    private var periodicTimer: Timer?
+    private var heartbeatTimer: Timer?
     private var initialCheckTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
+    private var screenWakeObserver: NSObjectProtocol?
     private var prefsProvider: (() -> (autoCheck: Bool, autoInstall: Bool, skippedVersion: String))?
 
-    public init() {}
+    public init() {
+        let ts = UserDefaults.standard.double(forKey: Self.lastCheckDefaultsKey)
+        if ts > 0 {
+            self.lastCheckedAt = Date(timeIntervalSince1970: ts)
+        }
+    }
 
     deinit {
-        periodicTimer?.invalidate()
+        heartbeatTimer?.invalidate()
         initialCheckTask?.cancel()
+        retryTask?.cancel()
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        if let screenWakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(screenWakeObserver) }
     }
 
     public func startBackgroundChecks(
         prefs: @escaping () -> (autoCheck: Bool, autoInstall: Bool, skippedVersion: String)
     ) {
         self.prefsProvider = prefs
-        periodicTimer?.invalidate()
-        initialCheckTask?.cancel()
+        stop()
 
-        // Gentle startup check 15s after launch so startup stays instant
+        // Fast startup check 5s after launch so users know about updates promptly
         initialCheckTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled, let self else { return }
             let p = prefs()
             if p.autoCheck {
-                await self.checkForUpdates(userInitiated: false, autoInstallIfAllowed: p.autoInstall, skippedVersion: p.skippedVersion)
+                await self.checkForUpdates(userInitiated: false, autoInstallIfAllowed: p.autoInstall, skippedVersion: p.skippedVersion, allowTransientRetry: true)
             }
         }
 
-        // Periodic background check every 6 hours
-        periodicTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+        // Resilient 15-minute common-mode heartbeat timer + wake observers ensure the 3-hour
+        // check schedule ALWAYS fires accurately even across macOS Sleep / App Nap!
+        let timer = Timer(timeInterval: 15 * 60, repeats: true) { [weak self] _ in
             guard let strongSelf = self else { return }
             Task { @MainActor in
-                let p = strongSelf.prefsProvider?() ?? (autoCheck: true, autoInstall: false, skippedVersion: "")
-                if p.autoCheck {
-                    await strongSelf.checkForUpdates(userInitiated: false, autoInstallIfAllowed: p.autoInstall, skippedVersion: p.skippedVersion)
-                }
+                await strongSelf.checkIfIntervalElapsed()
             }
         }
+        timer.tolerance = 60
+        RunLoop.main.add(timer, forMode: .common)
+        heartbeatTimer = timer
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let strongSelf = self else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                await strongSelf.checkIfIntervalElapsed()
+            }
+        }
+
+        screenWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let strongSelf = self else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await strongSelf.checkIfIntervalElapsed()
+            }
+        }
+
+        NSLog("[AutoUpdater] Background update scheduler armed (startup + every 3 hours, current v%@)", currentVersionString)
     }
 
     public func stop() {
-        periodicTimer?.invalidate()
-        periodicTimer = nil
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
         initialCheckTask?.cancel()
         initialCheckTask = nil
+        retryTask?.cancel()
+        retryTask = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+        if let screenWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(screenWakeObserver)
+            self.screenWakeObserver = nil
+        }
+    }
+
+    public func checkIfIntervalElapsed(now: Date = Date()) async {
+        let p = prefsProvider?() ?? (autoCheck: true, autoInstall: false, skippedVersion: "")
+        guard p.autoCheck else { return }
+        guard Self.shouldRunPeriodicCheck(lastCheckedAt: lastCheckedAt, now: now, interval: Self.checkIntervalSeconds) else {
+            return
+        }
+        await checkForUpdates(userInitiated: false, autoInstallIfAllowed: p.autoInstall, skippedVersion: p.skippedVersion, allowTransientRetry: true)
     }
 
     public func checkForUpdates(
         userInitiated: Bool,
         autoInstallIfAllowed: Bool = false,
-        skippedVersion: String = ""
+        skippedVersion: String = "",
+        allowTransientRetry: Bool = false
     ) async {
         guard !isBusy else { return }
         state = .checking
+        NSLog("[AutoUpdater] Checking GitHub Releases (userInitiated=%d, current=v%@)...", userInitiated ? 1 : 0, currentVersionString)
 
         guard let url = URL(string: Self.latestReleaseAPIURL) else {
             state = .error("Invalid update URL")
@@ -162,21 +226,24 @@ public final class AutoUpdater: ObservableObject {
             let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
 
             if statusCode == 404 {
-                lastCheckedAt = Date()
+                recordSuccessfulCheck()
                 state = .upToDate(Date())
                 return
             }
 
             guard (200...299).contains(statusCode) else {
+                NSLog("[AutoUpdater] GitHub API returned HTTP %d", statusCode)
                 if userInitiated {
                     state = .error("GitHub API returned HTTP \(statusCode)")
                 } else {
                     state = .idle
+                    if allowTransientRetry { scheduleTransientRetry() }
                 }
                 return
             }
 
             guard let release = Self.parseGitHubReleaseJSON(data) else {
+                recordSuccessfulCheck()
                 if userInitiated {
                     state = .error("No installable macOS release zip found yet.")
                 } else {
@@ -185,7 +252,7 @@ public final class AutoUpdater: ObservableObject {
                 return
             }
 
-            lastCheckedAt = Date()
+            recordSuccessfulCheck()
             latestRelease = release
 
             if release.version > currentVersion {
@@ -200,14 +267,43 @@ public final class AutoUpdater: ObservableObject {
                 }
             } else {
                 state = .upToDate(Date())
+                NSLog("[AutoUpdater] Up to date (current v%@, latest v%@)", currentVersion.description, release.version.description)
             }
         } catch {
+            NSLog("[AutoUpdater] Check failed: %@", error.localizedDescription)
             if userInitiated {
                 state = .error("Update check failed: \(error.localizedDescription)")
             } else {
                 state = .idle
+                if allowTransientRetry { scheduleTransientRetry() }
             }
         }
+    }
+
+    private func recordSuccessfulCheck(at date: Date = Date()) {
+        lastCheckedAt = date
+        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: Self.lastCheckDefaultsKey)
+    }
+
+    private func scheduleTransientRetry() {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let p = self.prefsProvider?() ?? (autoCheck: true, autoInstall: false, skippedVersion: "")
+            if p.autoCheck {
+                await self.checkForUpdates(userInitiated: false, autoInstallIfAllowed: p.autoInstall, skippedVersion: p.skippedVersion, allowTransientRetry: false)
+            }
+        }
+    }
+
+    nonisolated public static func shouldRunPeriodicCheck(
+        lastCheckedAt: Date?,
+        now: Date = Date(),
+        interval: TimeInterval = checkIntervalSeconds
+    ) -> Bool {
+        guard let lastCheckedAt else { return true }
+        return now.timeIntervalSince(lastCheckedAt) >= interval
     }
 
     public func downloadAndInstall(_ release: GitHubReleaseInfo) async {
@@ -455,6 +551,11 @@ public final class AutoUpdater: ObservableObject {
         CLEANUP=\(shQuote(cleanupDirPath))
         PLIST="$HOME/Library/LaunchAgents/com.oscar.ultrawidelockwidgets.plist"
 
+        # Bootout LaunchAgent BEFORE moving bundle so KeepAlive does not respawn old binary mid-swap
+        if [ -f "$PLIST" ]; then
+            launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+        fi
+
         # Wait up to 10s for old app process to exit cleanly
         i=0
         while kill -0 "$PID" 2>/dev/null && [ $i -lt 50 ]; do
@@ -472,7 +573,6 @@ public final class AutoUpdater: ObservableObject {
             rm -rf "$BACKUP"
             xattr -dr com.apple.quarantine "$DST" 2>/dev/null || true
             if [ -f "$PLIST" ]; then
-                launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
                 launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || open -n "$DST"
             else
                 open -n "$DST"
@@ -480,6 +580,9 @@ public final class AutoUpdater: ObservableObject {
         else
             if [ -d "$BACKUP" ]; then
                 mv "$BACKUP" "$DST"
+            fi
+            if [ -f "$PLIST" ]; then
+                launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || true
             fi
         fi
 

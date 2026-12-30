@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Sleek, draggable floating Setup Assistant panel that floats above your real desktop widgets
-/// so you can watch your screen come alive and customize frosted glass, opacity, colors,
-/// and integrations in real time.
-final class SetupAssistantWindow: NSPanel, NSWindowDelegate {
+/// Sleek, draggable floating Setup Assistant window (`NSWindow`, NOT a fragile `isFloatingPanel` NSPanel!)
+/// that stays reliably visible on first launch even when launched from Finder/Gatekeeper, floating above
+/// your live desktop widgets so you watch your screen update in real time.
+final class SetupAssistantWindow: NSWindow, NSWindowDelegate {
     var onCancelRequested: (() -> Void)?
 
     init(
@@ -17,9 +17,14 @@ final class SetupAssistantWindow: NSPanel, NSWindowDelegate {
     ) {
         self.onCancelRequested = onCancel
 
-        let mainFrame = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let w: CGFloat = min(720, mainFrame.width - 80)
-        let h: CGFloat = min(600, mainFrame.height - 80)
+        // Pick the screen under the mouse cursor first, then main, then first available screen
+        let mouse = NSEvent.mouseLocation
+        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let mainFrame = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let w: CGFloat = min(720, max(620, mainFrame.width - 80))
+        let h: CGFloat = min(610, max(500, mainFrame.height - 80))
         let rect = NSRect(
             x: round(mainFrame.midX - w / 2),
             y: round(mainFrame.midY - h / 2),
@@ -40,8 +45,6 @@ final class SetupAssistantWindow: NSPanel, NSWindowDelegate {
         self.standardWindowButton(.closeButton)?.isHidden = true
         self.standardWindowButton(.miniaturizeButton)?.isHidden = true
         self.standardWindowButton(.zoomButton)?.isHidden = true
-        self.isFloatingPanel = true
-        self.becomesKeyOnlyIfNeeded = false
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = true

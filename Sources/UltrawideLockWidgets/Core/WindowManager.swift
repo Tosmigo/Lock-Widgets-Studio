@@ -25,6 +25,7 @@ final class WidgetPanel: NSPanel {
 
     let role: LayerRole
     var allowsDesktopKeyboardFocus: Bool = false
+    var allowsLockScreenKeyboardFocus: Bool = false
 
     init(contentRect: NSRect, role: LayerRole) {
         self.role = role
@@ -75,8 +76,8 @@ final class WidgetPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool {
-        // NEVER become key on the SkyLight Lock Screen so macOS password typing is 100% protected.
-        role == .desktop && allowsDesktopKeyboardFocus
+        // Only allow Lock Screen key focus when explicitly typing the macOS password into the Privacy Mode unlock prompt.
+        (role == .desktop && allowsDesktopKeyboardFocus) || (role == .lockScreenSkyLight400 && allowsLockScreenKeyboardFocus)
     }
 
     override var canBecomeMain: Bool { false }
@@ -109,6 +110,10 @@ final class WindowManager {
         lockMonitor.onStateChange = { [weak self] _ in
             guard let strongSelf = self else { return }
             Task { @MainActor in
+                strongSelf.store.isActuallyScreenLocked = strongSelf.lockMonitor.isScreenLocked
+                if !strongSelf.lockMonitor.isScreenLocked && strongSelf.store.privacyModeManager.showLockScreenPasswordPrompt {
+                    strongSelf.store.privacyModeManager.cancelInlinePasswordPrompt()
+                }
                 if strongSelf.lockMonitor.shouldShowLockLayer && strongSelf.store.isStudioModeActive {
                     strongSelf.exitStudioMode()
                 }
@@ -455,6 +460,7 @@ final class WindowManager {
             return
         }
 
+        store.isActuallyScreenLocked = lockMonitor.isScreenLocked
         let useLockLayer = lockMonitor.shouldShowLockLayer || store.previewLockLayer
         var visibleLockCount = 0
         var visibleDesktopCount = 0
@@ -481,8 +487,10 @@ final class WindowManager {
             desktop.allowsDesktopKeyboardFocus = widget.kind.supportsDesktopKeyboardInput && !widget.clickThrough
             desktop.setFrame(frame, display: true)
 
+            let needsLockPrivacyInput = (widget.kind == .privacyMode) && store.privacyModeManager.showLockScreenPasswordPrompt && !widget.clickThrough
             lock.ignoresMouseEvents = widget.clickThrough
             lock.allowsDesktopKeyboardFocus = false
+            lock.allowsLockScreenKeyboardFocus = needsLockPrivacyInput
             lock.setFrame(frame, display: true)
 
             if useLockLayer {
@@ -490,7 +498,11 @@ final class WindowManager {
                 let showOnLock = (widget.visibility == .both || widget.visibility == .lockScreenOnly)
                 if showOnLock {
                     SkyLightOperator.shared.ensureDelegated(lock)
-                    lock.orderFrontRegardless()
+                    if needsLockPrivacyInput {
+                        lock.makeKeyAndOrderFront(nil)
+                    } else {
+                        lock.orderFrontRegardless()
+                    }
                     visibleLockCount += 1
                 } else {
                     lock.orderOut(nil)

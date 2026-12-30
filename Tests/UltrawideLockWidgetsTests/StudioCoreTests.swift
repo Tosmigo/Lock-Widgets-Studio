@@ -404,6 +404,10 @@ final class StudioCoreTests: XCTestCase {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = ConfigStore(directory: tempDir)
         var cfg = AppConfig()
+        cfg.activeProfile.widgets = [
+            WidgetInstance(kind: .clock, x: 28, y: 28),
+            WidgetInstance(kind: .privacyMode, x: 28, y: 160)
+        ]
         cfg.notionToken = "ntn_super_secret"
         cfg.bambuCloudToken = "bambu_super_secret"
         cfg.setCredential(IntegrationCredential(baseURL: "http://ha.local", apiKey: "ha_secret_key"), for: "homeAssistant")
@@ -419,47 +423,73 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertEqual(reimported.widgets.count, cfg.activeProfile.widgets.count)
     }
 
-    func testLegacyDefaultLayoutDetectorMatchesUntouchedAndPreservesCustom() {
-        // 1. Untouched legacy LG-2560 6-widget default layout MUST be detected & cleaned up in v3.2.0
-        var untouched = AppConfig()
-        XCTAssertTrue(AppConfig.isUntouchedLegacyDefaultLayout(untouched))
-        XCTAssertTrue(AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&untouched))
-        XCTAssertTrue(untouched.activeProfile.widgets.isEmpty)
-        XCTAssertEqual(untouched.activeProfile.name, "My Setup")
-        XCTAssertFalse(untouched.hasCompletedOnboarding)
-        // Running cleanup again on now-empty profile is a no-op
-        XCTAssertFalse(AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&untouched))
+    func testFreshInstallStartsEmptyAndTriggersFirstRunSetupAssistant() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lws-fresh-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        // 2. Moving a single widget by 20px marks it custom -> MUST NOT delete!
-        var movedWidget = AppConfig()
-        movedWidget.hasCompletedOnboarding = true
-        movedWidget.profiles[0].widgets[0].x += 20
-        XCTAssertFalse(AppConfig.isUntouchedLegacyDefaultLayout(movedWidget))
-        XCTAssertFalse(AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&movedWidget))
-        XCTAssertEqual(movedWidget.activeProfile.widgets.count, 6)
+        let configStore = ConfigStore(directory: tempDir)
+        let firstLoad = configStore.load()
 
-        // 3. Adding a 7th widget marks it custom -> MUST NOT delete!
-        var addedWidget = AppConfig()
-        addedWidget.hasCompletedOnboarding = true
-        addedWidget.profiles[0].widgets.append(WidgetInstance(kind: .bambuLab, x: 500, y: 100))
-        XCTAssertFalse(AppConfig.isUntouchedLegacyDefaultLayout(addedWidget))
-        XCTAssertFalse(AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&addedWidget))
-        XCTAssertEqual(addedWidget.activeProfile.widgets.count, 7)
+        // Brand-new installation MUST start with 0 hardcoded legacy widgets and onboarding pending
+        XCTAssertTrue(firstLoad.activeProfile.widgets.isEmpty)
+        XCTAssertFalse(firstLoad.hasCompletedOnboarding)
+        XCTAssertFalse(firstLoad.isPrivacyModeEnabled)
 
-        // 4. Different display name marks it custom -> MUST NOT delete!
-        var otherScreen = AppConfig()
-        otherScreen.profiles[0].widgets[0].displayName = "Built-in Retina Display"
-        XCTAssertFalse(AppConfig.isUntouchedLegacyDefaultLayout(otherScreen))
+        // Reloading before completing onboarding MUST STILL trigger the Setup Assistant
+        let secondLoad = configStore.load()
+        XCTAssertFalse(secondLoad.hasCompletedOnboarding)
 
-        // 5. Multiple profiles marks it custom -> MUST NOT delete!
-        var multiProfile = AppConfig()
-        multiProfile.profiles.append(LayoutProfile(name: "Work", widgets: []))
-        XCTAssertFalse(AppConfig.isUntouchedLegacyDefaultLayout(multiProfile))
+        // Completing onboarding persists `true`
+        var completed = secondLoad
+        completed.hasCompletedOnboarding = true
+        configStore.save(completed)
+        XCTAssertTrue(configStore.load().hasCompletedOnboarding)
+    }
 
-        // 6. Brand-new empty onboarding config starts clean with onboarding pending
-        let fresh = AppConfig(emptyForOnboarding: true)
-        XCTAssertTrue(fresh.activeProfile.widgets.isEmpty)
-        XCTAssertFalse(fresh.hasCompletedOnboarding)
+    func testAutoUpdaterChecksEvery3HoursAndRespectsElapsedInterval() {
+        XCTAssertEqual(AutoUpdater.checkIntervalSeconds, 3 * 3600, accuracy: 0.1)
+
+        let now = Date()
+        XCTAssertTrue(AutoUpdater.shouldRunPeriodicCheck(lastCheckedAt: nil, now: now))
+        XCTAssertFalse(AutoUpdater.shouldRunPeriodicCheck(lastCheckedAt: now.addingTimeInterval(-3600), now: now))
+        XCTAssertFalse(AutoUpdater.shouldRunPeriodicCheck(lastCheckedAt: now.addingTimeInterval(-(3 * 3600 - 30)), now: now))
+        XCTAssertTrue(AutoUpdater.shouldRunPeriodicCheck(lastCheckedAt: now.addingTimeInterval(-3 * 3600), now: now))
+        XCTAssertTrue(AutoUpdater.shouldRunPeriodicCheck(lastCheckedAt: now.addingTimeInterval(-5 * 3600), now: now))
+    }
+
+    func testPrivacyModeBlurLogicAndSelfProtection() {
+        var global = BoxStyle()
+        global.blurInPrivacyMode = false
+
+        var calendar = WidgetInstance(kind: .notionCalendar, x: 28, y: 28)
+        calendar.style.useGlobalTheme = true
+        calendar.style.blurInPrivacyMode = true
+
+        var clock = WidgetInstance(kind: .clock, x: 28, y: 240)
+        clock.style.useGlobalTheme = true
+        clock.style.blurInPrivacyMode = false
+
+        var toggle = WidgetInstance(kind: .privacyMode, x: 28, y: 380)
+        toggle.style.blurInPrivacyMode = true // Even if toggled true, Privacy Mode widget MUST NEVER blur itself!
+
+        let resolvedCal = ThemeEngine.resolvedStyle(for: calendar, globalTheme: global)
+        let resolvedClock = ThemeEngine.resolvedStyle(for: clock, globalTheme: global)
+        let resolvedToggle = ThemeEngine.resolvedStyle(for: toggle, globalTheme: global)
+
+        // When Privacy Mode is ON: protected widget blurs on BOTH desktop and lock screen; unprotected & toggle stay clear
+        XCTAssertTrue(ThemeEngine.shouldBlurForPrivacyMode(kind: calendar.kind, style: resolvedCal, isPrivacyModeEnabled: true, isStudioPreview: false))
+        XCTAssertFalse(ThemeEngine.shouldBlurForPrivacyMode(kind: clock.kind, style: resolvedClock, isPrivacyModeEnabled: true, isStudioPreview: false))
+        XCTAssertFalse(ThemeEngine.shouldBlurForPrivacyMode(kind: toggle.kind, style: resolvedToggle, isPrivacyModeEnabled: true, isStudioPreview: false))
+
+        // Studio Preview never blurs so user can edit widgets clearly
+        XCTAssertFalse(ThemeEngine.shouldBlurForPrivacyMode(kind: calendar.kind, style: resolvedCal, isPrivacyModeEnabled: true, isStudioPreview: true))
+
+        // When Privacy Mode is OFF: nothing blurs from Privacy Mode
+        XCTAssertFalse(ThemeEngine.shouldBlurForPrivacyMode(kind: calendar.kind, style: resolvedCal, isPrivacyModeEnabled: false, isStudioPreview: false))
+
+        // OpenDirectory password verification rejects bogus passwords cleanly
+        XCTAssertFalse(PrivacyModeManager.verifyLocalMacUserPassword(username: NSUserName(), password: "__definitely_wrong_password_12345__"))
+        XCTAssertFalse(PrivacyModeManager.verifyLocalMacUserPassword(username: "", password: ""))
     }
 
     func testSetupLayoutEngineFitsAllScreenSizesAndMultiMonitor() {

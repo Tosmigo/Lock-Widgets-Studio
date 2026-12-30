@@ -24,6 +24,7 @@ final class WidgetStore: ObservableObject {
     @Published var previewLockLayer: Bool = false {
         didSet { onLayoutOrVisibilityChanged?() }
     }
+    @Published var isActuallyScreenLocked: Bool = false
     @Published var canUndo: Bool = false
 
     // Weather (keyed by lat,lon so multiple Weather boxes can show different cities)
@@ -56,6 +57,7 @@ final class WidgetStore: ObservableObject {
     // Independent Child Observable Providers (observed directly by their respective widget views!)
     let refreshEngine = RefreshEngine()
     let autoUpdater = AutoUpdater()
+    let privacyModeManager = PrivacyModeManager()
     let spotifyWebAuth = SpotifyWebAPIAuth()
     let bambuProvider = BambuLabProvider()
     let ollamaProvider = OllamaProvider()
@@ -98,6 +100,14 @@ final class WidgetStore: ObservableObject {
         wireSpotify()
         refreshEngine.onAutoRecoveryNeeded = { [weak self] _ in
             self?.refreshAll()
+        }
+        privacyModeManager.onPrivacyStateChanged = { [weak self] enabled in
+            guard let self else { return }
+            self.config.isPrivacyModeEnabled = enabled
+            self.saveConfig(relayout: false)
+        }
+        privacyModeManager.onLockScreenPromptStateChanged = { [weak self] _ in
+            self?.onLayoutOrVisibilityChanged?()
         }
     }
 
@@ -439,6 +449,41 @@ final class WidgetStore: ObservableObject {
     func applyGlobalThemePreset(_ preset: ThemePreset) {
         config.activeProfile.globalTheme = preset.style
         saveConfig(relayout: true)
+    }
+
+    // MARK: - Privacy Mode Helpers
+
+    var protectedPrivacyWidgetCount: Int {
+        config.activeProfile.widgets.filter { $0.kind != .privacyMode && $0.style.blurInPrivacyMode }.count
+    }
+
+    func togglePrivacyMode(fromLockScreen: Bool) {
+        if config.isPrivacyModeEnabled {
+            privacyModeManager.requestDisablePrivacyMode(isActuallyLockedScreen: fromLockScreen && isActuallyScreenLocked)
+        } else {
+            privacyModeManager.enablePrivacyMode()
+        }
+    }
+
+    func selectSensitivePrivacyWidgets() {
+        let sensitiveKinds: Set<WidgetKind> = [
+            .notionCalendar, .appleCalendar, .icalCalendar, .appleReminders, .todoCountdown,
+            .taskIntegration, .inboxMonitor, .scratchpad, .photoFrame, .ollamaChat, .aiCloudChat,
+            .personalFinance, .genericCamera, .bambuLab, .commuteDelivery
+        ]
+        for i in config.activeProfile.widgets.indices {
+            if sensitiveKinds.contains(config.activeProfile.widgets[i].kind) {
+                config.activeProfile.widgets[i].style.blurInPrivacyMode = true
+            }
+        }
+        saveConfig(relayout: false)
+    }
+
+    func clearAllPrivacyWidgets() {
+        for i in config.activeProfile.widgets.indices {
+            config.activeProfile.widgets[i].style.blurInPrivacyMode = false
+        }
+        saveConfig(relayout: false)
     }
 
     // MARK: - Profile Operations

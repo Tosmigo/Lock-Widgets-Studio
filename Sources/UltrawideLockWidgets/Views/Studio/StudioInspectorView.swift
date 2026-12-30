@@ -164,11 +164,19 @@ struct StudioInspectorView: View {
             }
             .font(.system(size: 11.5))
 
-            Toggle("Redact / Blur on Lock Screen (Privacy Shield)", isOn: Binding(
-                get: { w.style.redactOnLockScreen },
-                set: { v in update(w.id) { $0.style.redactOnLockScreen = v } }
-            ))
-            .font(.system(size: 11.5))
+            if w.kind != .privacyMode {
+                Toggle("Blur in Privacy Mode", isOn: Binding(
+                    get: { w.style.blurInPrivacyMode },
+                    set: { v in update(w.id) { $0.style.blurInPrivacyMode = v } }
+                ))
+                .font(.system(size: 11.5))
+
+                Toggle("Always Redact / Blur on Lock Screen", isOn: Binding(
+                    get: { w.style.redactOnLockScreen },
+                    set: { v in update(w.id) { $0.style.redactOnLockScreen = v } }
+                ))
+                .font(.system(size: 11.5))
+            }
 
             Toggle("Desktop Hover Auto-Dim (brightens on hover)", isOn: Binding(
                 get: { w.style.hoverAutoDimEnabled },
@@ -704,6 +712,27 @@ struct StudioInspectorView: View {
             if w.settings.quoteUseCustomText {
                 TextField("Quote / Focus message", text: settingBinding(w, get: \.quoteCustomText, set: { $0.quoteCustomText = $1 })).textFieldStyle(.roundedBorder)
                 TextField("Author / Subtitle", text: settingBinding(w, get: \.quoteAuthor, set: { $0.quoteAuthor = $1 })).textFieldStyle(.roundedBorder)
+            }
+
+        case .privacyMode:
+            Text("Tap this widget on Desktop or Lock Screen to immediately blur selected private widgets. Turning Privacy Mode off requires Touch ID or your Mac password.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.white.opacity(0.75))
+            HStack(spacing: 6) {
+                Button("Select Sensitive") { store.selectSensitivePrivacyWidgets() }.controlSize(.small)
+                Button("Clear All") { store.clearAllPrivacyWidgets() }.controlSize(.small)
+            }
+            let others = store.config.activeProfile.widgets.filter { $0.kind != .privacyMode }
+            ForEach(others) { other in
+                Toggle(other.effectiveTitle, isOn: Binding(
+                    get: { store.widget(for: other.id)?.style.blurInPrivacyMode ?? false },
+                    set: { val in
+                        store.updateWidget(other.id, recordUndo: false, relayout: false) {
+                            $0.style.blurInPrivacyMode = val
+                        }
+                    }
+                ))
+                .font(.system(size: 11))
             }
 
         case .networkMonitor:

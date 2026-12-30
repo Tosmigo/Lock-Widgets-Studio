@@ -7,6 +7,7 @@ enum ControlCenterSection: String, Identifiable, CaseIterable {
     case dashboard
     case profiles
     case appearance
+    case privacy
     case displays
     case refreshHealth
     case updates
@@ -28,6 +29,7 @@ enum ControlCenterSection: String, Identifiable, CaseIterable {
         case .dashboard: return "Dashboard & Studio"
         case .profiles: return "Profiles & Layouts"
         case .appearance: return "Theme & Appearance"
+        case .privacy: return "Privacy Mode"
         case .displays: return "Displays & SkyLight 400"
         case .refreshHealth: return "Refresh & Health"
         case .updates: return "Updates & GitHub"
@@ -47,6 +49,7 @@ enum ControlCenterSection: String, Identifiable, CaseIterable {
         case .dashboard: return "sparkles.rectangle.stack"
         case .profiles: return "rectangle.stack"
         case .appearance: return "paintpalette.fill"
+        case .privacy: return "eye.slash.circle.fill"
         case .displays: return "display"
         case .refreshHealth: return "waveform.path.ecg"
         case .updates: return "arrow.triangle.2.circlepath.circle.fill"
@@ -63,12 +66,12 @@ enum ControlCenterSection: String, Identifiable, CaseIterable {
 
     var isIntegration: Bool {
         switch self {
-        case .dashboard, .profiles, .appearance, .displays, .refreshHealth, .updates: return false
+        case .dashboard, .profiles, .appearance, .privacy, .displays, .refreshHealth, .updates: return false
         default: return true
         }
     }
 
-    static let basicSections: [ControlCenterSection] = [.dashboard, .profiles, .appearance, .displays, .refreshHealth, .updates]
+    static let basicSections: [ControlCenterSection] = [.dashboard, .profiles, .appearance, .privacy, .displays, .refreshHealth, .updates]
     static let integrationSections: [ControlCenterSection] = [
         .universalConnectors, .essentials, .smartHome, .mediaGaming,
         .financeSports, .healthHabits, .aiMakersCreators, .devSelfHosted
@@ -245,6 +248,7 @@ struct SettingsView: View {
                 case .dashboard: dashboardView
                 case .profiles: profilesView
                 case .appearance: appearanceView
+                case .privacy: privacyModeView
                 case .displays: displaysAndSkyLightView
                 case .refreshHealth: refreshHealthView
                 case .updates: updatesAndAboutView
@@ -459,6 +463,115 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Basic Section 4: Privacy Mode & Protected Widgets
+
+    private var privacyModeView: some View {
+        let isPrivacyOn = store.config.isPrivacyModeEnabled
+        let selectableWidgets = store.config.activeProfile.widgets.filter { $0.kind != .privacyMode }
+        let protectedCount = store.protectedPrivacyWidgetCount
+
+        return VStack(alignment: .leading, spacing: 14) {
+            sectionHeader(
+                "Privacy Mode",
+                subtitle: "Blur selected private widgets in 1 click on Desktop or Lock Screen. Unlocking always requires Touch ID (fingerprint) or your Mac user password.",
+                symbol: "eye.slash.circle.fill"
+            )
+
+            GroupBox("Live Privacy Control") {
+                HStack(spacing: 12) {
+                    Image(systemName: isPrivacyOn ? "eye.slash.fill" : "lock.open.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(isPrivacyOn ? .orange : .green)
+                        .frame(width: 36, height: 36)
+                        .background((isPrivacyOn ? Color.orange : Color.green).opacity(0.15))
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isPrivacyOn ? "Privacy Mode is ACTIVE (\(protectedCount) blurred)" : "Privacy Mode is Off")
+                            .font(.system(size: 13.5, weight: .bold))
+                        Text(isPrivacyOn
+                             ? "Disabling Privacy Mode requires \(store.privacyModeManager.biometryLabel)."
+                             : "Turn on anytime with 1 click here, in the Menu Bar, or from the Privacy Mode widget on Desktop & Lock Screen.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+
+                    Button(isPrivacyOn ? "Unlock (\(store.privacyModeManager.biometryLabel))" : "Enable Privacy Mode") {
+                        store.togglePrivacyMode(fromLockScreen: false)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isPrivacyOn ? .orange : .accentColor)
+
+                    Button("+ Add Privacy Widget") {
+                        addQuickWidget(.privacyMode)
+                    }
+                }
+                .padding(8)
+            }
+
+            GroupBox("Select Widgets to Blur in Privacy Mode (\(protectedCount) of \(selectableWidgets.count) selected)") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Button("Select Sensitive Widgets") {
+                            store.selectSensitivePrivacyWidgets()
+                        }
+                        .controlSize(.small)
+
+                        Button("Clear All") {
+                            store.clearAllPrivacyWidgets()
+                        }
+                        .controlSize(.small)
+
+                        Spacer()
+                        Text("Tip: You can also toggle per-widget privacy inside Studio Inspector.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if selectableWidgets.isEmpty {
+                        Text("Add widgets to your profile first, then check which ones should blur when Privacy Mode is enabled.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(selectableWidgets) { w in
+                            HStack(spacing: 10) {
+                                Image(systemName: w.kind.sfSymbol)
+                                    .foregroundStyle(w.style.blurInPrivacyMode ? .orange : .secondary)
+                                    .frame(width: 20)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(w.effectiveTitle)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    Text("\(w.kind.displayName) • \(w.displayName)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+
+                                Toggle("Blur in Privacy Mode", isOn: Binding(
+                                    get: { store.widget(for: w.id)?.style.blurInPrivacyMode ?? false },
+                                    set: { val in
+                                        store.updateWidget(w.id, recordUndo: false, relayout: false) {
+                                            $0.style.blurInPrivacyMode = val
+                                        }
+                                    }
+                                ))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                            }
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 8)
+                            .background(w.style.blurInPrivacyMode ? Color.orange.opacity(0.08) : Color.primary.opacity(0.03))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+                .padding(8)
+            }
+        }
+    }
+
     // MARK: - Basic Section 4: Displays & SkyLight 400
 
     private var displaysAndSkyLightView: some View {
@@ -619,8 +732,13 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     switch autoUpdater.state {
                     case .idle:
-                        Text("Automatic update checks run quietly at launch and every 6 hours.")
-                            .font(.caption).foregroundStyle(.secondary)
+                        if let checked = autoUpdater.lastCheckedAt {
+                            Text("Automatic update checks run at launch and every 3 hours • Last checked \(Self.shortTime.string(from: checked))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Automatic update checks run quietly at launch and every 3 hours.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
 
                     case .checking:
                         HStack(spacing: 8) {

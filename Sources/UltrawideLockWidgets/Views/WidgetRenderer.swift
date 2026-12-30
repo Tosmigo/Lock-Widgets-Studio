@@ -22,11 +22,19 @@ struct WidgetRenderer: View {
             let targetW = overrideSize?.width ?? CGFloat(instance.width)
             let targetH = overrideSize?.height ?? CGFloat(instance.height)
 
+            let isPrivacyBlur = ThemeEngine.shouldBlurForPrivacyMode(
+                kind: instance.kind,
+                style: style,
+                isPrivacyModeEnabled: store.config.isPrivacyModeEnabled,
+                isStudioPreview: isStudioPreview
+            )
+
             AdaptiveGlassCard(
                 style: style,
                 palette: palette,
                 isLockScreen: isLockScreen,
                 isStudioPreview: isStudioPreview,
+                isPrivacyModeBlur: isPrivacyBlur,
                 isActiveHighlight: isWidgetCurrentlyActive(instance),
                 onManualRefresh: Self.supportsFloatingRefreshPill(instance.kind)
                     ? { Task { await store.refreshProvider(for: instance) } }
@@ -46,7 +54,7 @@ struct WidgetRenderer: View {
         switch kind {
         case .clock, .pomodoro, .caffeine, .quickLauncher, .miniCalendar, .scratchpad,
              .multiCountdown, .quotesBanner, .worldClocks, .systemStats, .todoCountdown,
-             .htmlEmbed, .webhookReceiver, .ollamaChat, .customCommand:
+             .htmlEmbed, .webhookReceiver, .ollamaChat, .customCommand, .privacyMode:
             return false
         default:
             return true
@@ -66,6 +74,8 @@ struct WidgetRenderer: View {
             return store.pomodoroProvider.states[instance.id]?.isRunning ?? false
         case .caffeine:
             return store.caffeineManager.isActive
+        case .privacyMode:
+            return store.config.isPrivacyModeEnabled
         default:
             return store.integrationHub.snapshotsByWidget[instance.id]?.isActiveHighlight ?? false
         }
@@ -105,6 +115,15 @@ struct WidgetRenderer: View {
             PhotoFrameWidgetView(store: store, hub: store.integrationHub, instance: instance, style: style, palette: palette)
         case .quotesBanner:
             QuotesBannerWidgetView(store: store, instance: instance, style: style, palette: palette)
+        case .privacyMode:
+            PrivacyModeWidgetView(
+                store: store,
+                privacy: store.privacyModeManager,
+                instance: instance,
+                style: style,
+                palette: palette,
+                isLockScreen: isLockScreen
+            )
 
         // Media, Printing, AI & Utilities
         case .spotify:
