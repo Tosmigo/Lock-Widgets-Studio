@@ -608,11 +608,20 @@ final class WidgetStore: ObservableObject {
     // MARK: - Refresh All & Individual Providers
 
     func refreshAll() {
-        spotifyProvider.refreshViaAppleScript()
-        appleMusicProvider.refresh()
-        systemStats = systemProvider.sample()
-        audioProvider.refresh()
-        sampleConditionalHeavyProviders()
+        let widgets = config.activeProfile.widgets
+        if widgets.contains(where: { $0.kind == .spotify || $0.style.colorSource == .spotifySong || $0.style.colorSource == .spotifyAccentOnly }) {
+            spotifyProvider.refreshViaAppleScript()
+        }
+        if widgets.contains(where: { $0.kind == .appleMusic }) {
+            appleMusicProvider.refresh()
+        }
+        systemProvider.sampleAsync { [weak self] snap in
+            self?.systemStatsStore.updateIfVisiblyChanged(snap)
+        }
+        if widgets.contains(where: { $0.kind == .audioControl }) {
+            audioProvider.refresh()
+        }
+        sampleConditionalHeavyProviders(onlyVisible: false)
         syncRealtimeConnectors()
 
         Task {
