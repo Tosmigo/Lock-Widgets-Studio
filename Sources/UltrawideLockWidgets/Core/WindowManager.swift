@@ -110,8 +110,8 @@ final class WindowManager {
         lockMonitor.onStateChange = { [weak self] _ in
             guard let strongSelf = self else { return }
             Task { @MainActor in
-                strongSelf.store.isActuallyScreenLocked = strongSelf.lockMonitor.isScreenLocked
-                if !strongSelf.lockMonitor.isScreenLocked && strongSelf.store.privacyModeManager.showLockScreenPasswordPrompt {
+                strongSelf.store.isActuallyScreenLocked = strongSelf.lockMonitor.isLocked
+                if !strongSelf.lockMonitor.isLocked && strongSelf.store.privacyModeManager.showLockScreenPasswordPrompt {
                     strongSelf.store.privacyModeManager.cancelInlinePasswordPrompt()
                 }
                 if strongSelf.lockMonitor.shouldShowLockLayer && strongSelf.store.isStudioModeActive {
@@ -460,7 +460,7 @@ final class WindowManager {
             return
         }
 
-        store.isActuallyScreenLocked = lockMonitor.isScreenLocked
+        store.isActuallyScreenLocked = lockMonitor.isLocked
         let useLockLayer = lockMonitor.shouldShowLockLayer || store.previewLockLayer
         var visibleLockCount = 0
         var visibleDesktopCount = 0
