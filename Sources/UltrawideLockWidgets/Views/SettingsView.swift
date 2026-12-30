@@ -328,6 +328,67 @@ struct SettingsView: View {
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            GroupBox("Reset & Delete App") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Reset all saved widgets, settings, and integration credentials to start fresh, or completely delete Lock Widgets Studio and all its data so reinstalling later opens the Setup Assistant as a brand-new installation.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            confirmFactoryReset()
+                        } label: {
+                            Label("Reset to Fresh Install…", systemImage: "arrow.counterclockwise.circle")
+                        }
+                        .controlSize(.regular)
+
+                        Spacer()
+
+                        Button(role: .destructive) {
+                            confirmFullUninstall()
+                        } label: {
+                            Label("Delete App & All Data…", systemImage: "trash.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.regular)
+                    }
+                }
+                .padding(8)
+            }
+        }
+    }
+
+    private func confirmFactoryReset() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Reset Lock Widgets Studio to Fresh Install?"
+        alert.informativeText = "This will permanently delete all saved widgets, profiles, theme settings, and integration credentials, then immediately restart the app into the first-run Setup Assistant."
+        alert.addButton(withTitle: "Reset & Restart")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            do {
+                try AppUninstaller.performFactoryResetAndRelaunch()
+            } catch {
+                showToast("Reset failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func confirmFullUninstall() {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Delete Lock Widgets Studio & All Data?"
+        alert.informativeText = "This will quit and permanently delete:\n\n• Lock Widgets Studio.app\n• All saved widgets, layouts, and integration credentials\n• Preferences, logs, and auto-launch agent\n\nIf you install Lock Widgets Studio again later, it will start cleanly from scratch with the Setup Assistant."
+        alert.addButton(withTitle: "Delete Everything")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            do {
+                try AppUninstaller.performFullUninstall()
+            } catch {
+                showToast("Uninstall failed: \(error.localizedDescription)")
+            }
         }
     }
 

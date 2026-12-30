@@ -255,6 +255,7 @@ public final class ConfigStore {
 
     public let appSupportDirectory: URL
     public let configURL: URL
+    public var suppressAllSaves: Bool = false
 
     public let encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -308,6 +309,7 @@ public final class ConfigStore {
     }
 
     public func save(_ config: AppConfig) {
+        guard !suppressAllSaves else { return }
         do {
             let data = try encoder.encode(config)
             try data.write(to: configURL, options: .atomic)

@@ -492,6 +492,50 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertFalse(PrivacyModeManager.verifyLocalMacUserPassword(username: "", password: ""))
     }
 
+    func testAppUninstallerSafetyAndCleanReinstallScript() throws {
+        // Safety path validator MUST accept valid app bundle paths and reject dangerous paths
+        XCTAssertTrue(AppUninstaller.isSafeAppBundlePath("/Applications/Lock Widgets Studio.app"))
+        XCTAssertTrue(AppUninstaller.isSafeAppBundlePath("/Users/alice/Applications/Lock Widgets Studio.app"))
+        XCTAssertFalse(AppUninstaller.isSafeAppBundlePath("/Applications"))
+        XCTAssertFalse(AppUninstaller.isSafeAppBundlePath("/"))
+        XCTAssertFalse(AppUninstaller.isSafeAppBundlePath("/System/Applications/Safari.app"))
+        XCTAssertFalse(AppUninstaller.isSafeAppBundlePath("/Applications/Safari.app"))
+
+        // Full uninstall script must unload LaunchAgent, wipe support dir + UserDefaults, and remove the .app bundle
+        let uninstallScript = AppUninstaller.buildCleanupScript(
+            pid: 99999,
+            appSupportPath: "/tmp/test_lws_support",
+            appBundlePath: "/Applications/Lock Widgets Studio.app",
+            removeAppBundle: true,
+            relaunchAfterReset: false
+        )
+        XCTAssertTrue(uninstallScript.contains("launchctl bootout"))
+        XCTAssertTrue(uninstallScript.contains("rm -rf \"$SUPPORT_DIR\""))
+        XCTAssertTrue(uninstallScript.contains("defaults delete com.oscar.ultrawidelockwidgets"))
+        XCTAssertTrue(uninstallScript.contains("rm -rf \"$APP_BUNDLE\""))
+        XCTAssertFalse(uninstallScript.contains("open -n \"$APP_BUNDLE\""))
+
+        // Factory reset script must wipe support dir + UserDefaults, keep .app bundle, and relaunch into Setup Assistant
+        let resetScript = AppUninstaller.buildCleanupScript(
+            pid: 99999,
+            appSupportPath: "/tmp/test_lws_support",
+            appBundlePath: "/Applications/Lock Widgets Studio.app",
+            removeAppBundle: false,
+            relaunchAfterReset: true
+        )
+        XCTAssertTrue(resetScript.contains("rm -rf \"$SUPPORT_DIR\""))
+        XCTAssertFalse(resetScript.contains("rm -rf \"$APP_BUNDLE\""))
+        XCTAssertTrue(resetScript.contains("open -n \"$APP_BUNDLE\""))
+
+        // ConfigStore save suppression prevents timers from recreating config.json during uninstall
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lws-suppress-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let cs = ConfigStore(directory: tempDir)
+        cs.suppressAllSaves = true
+        cs.save(AppConfig())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cs.configURL.path))
+    }
+
     func testSetupLayoutEngineFitsAllScreenSizesAndMultiMonitor() {
         let screensToTest: [StudioScreenDescriptor] = [
             StudioScreenDescriptor(name: "13-inch MacBook Air", frame: CGRect(x: 0, y: 0, width: 1280, height: 800)),
