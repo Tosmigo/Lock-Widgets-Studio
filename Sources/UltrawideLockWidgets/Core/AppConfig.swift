@@ -68,6 +68,7 @@ public struct AppConfig: Codable, Equatable {
     // Profiles & Freeform Studio Settings
     public var profiles: [LayoutProfile] = []
     public var activeProfileID: UUID = UUID()
+    public var hasCompletedOnboarding: Bool = false
     public var showOnDesktopWhenUnlocked: Bool = true
     public var snapToGrid: Bool = true
     public var gridSize: Double = 12
@@ -117,10 +118,18 @@ public struct AppConfig: Codable, Equatable {
         TodoItem(title: "Drag Add Widgets & Inspector onto either screen")
     ]
 
-    public init() {
-        let defaultProfile = Self.makeDefaultProfile()
-        self.profiles = [defaultProfile]
-        self.activeProfileID = defaultProfile.id
+    public init(emptyForOnboarding: Bool = false) {
+        if emptyForOnboarding {
+            let emptyProfile = LayoutProfile(name: "My Setup", globalTheme: BoxStyle(), widgets: [])
+            self.profiles = [emptyProfile]
+            self.activeProfileID = emptyProfile.id
+            self.hasCompletedOnboarding = false
+        } else {
+            let defaultProfile = Self.makeDefaultProfile()
+            self.profiles = [defaultProfile]
+            self.activeProfileID = defaultProfile.id
+            self.hasCompletedOnboarding = false
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -143,6 +152,10 @@ public struct AppConfig: Codable, Equatable {
         } else {
             activeProfileID = profiles[0].id
         }
+
+        // Existing configs prior to v3.2.0 won't have `hasCompletedOnboarding` key yet;
+        // default to `true` unless the temporary v3.2.0 detector sees the untouched LG-2560 default layout.
+        hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
 
         showOnDesktopWhenUnlocked = try c.decodeIfPresent(Bool.self, forKey: .showOnDesktopWhenUnlocked) ?? d.showOnDesktopWhenUnlocked
         snapToGrid = try c.decodeIfPresent(Bool.self, forKey: .snapToGrid) ?? d.snapToGrid
@@ -199,6 +212,53 @@ public struct AppConfig: Codable, Equatable {
         set { profiles[activeProfileIndex] = newValue }
     }
 
+    // MARK: - TEMPORARY v3.2.0 DEFAULT LAYOUT DETECTOR (REMOVE COMPLETELY IN NEXT UPDATE v3.2.1+ ALONG WITH makeDefaultProfile!)
+
+    /// Detects whether an existing saved configuration is still strictly on the untouched legacy
+    /// 6-widget LG ULTRAWIDE (2560×1080) default layout. Returns `false` if the user moved, resized,
+    /// added, removed, or renamed ANY widget or profile so custom layouts are 100% preserved!
+    public static func isUntouchedLegacyDefaultLayout(_ config: AppConfig) -> Bool {
+        guard config.profiles.count == 1 else { return false }
+        let profile = config.profiles[0]
+        guard profile.name == "Default", profile.widgets.count == 6 else { return false }
+
+        let expected: [WidgetKind: (x: Double, y: Double, w: Double, h: Double)] = [
+            .notionCalendar: (28, 28, 382, 164),
+            .weather:        (28, 202, 382, 96),
+            .clock:          (28, 308, 382, 106),
+            .systemStats:    (2150, 28, 382, 64),
+            .todoCountdown:  (2150, 102, 382, 186),
+            .spotify:        (2150, 298, 382, 158)
+        ]
+
+        var matchedKinds: Set<WidgetKind> = []
+        for w in profile.widgets {
+            guard w.displayName == "LG ULTRAWIDE",
+                  let exp = expected[w.kind],
+                  !matchedKinds.contains(w.kind),
+                  abs(w.x - exp.x) <= 1.5,
+                  abs(w.y - exp.y) <= 1.5,
+                  abs(w.width - exp.w) <= 1.5,
+                  abs(w.height - exp.h) <= 1.5
+            else {
+                return false
+            }
+            matchedKinds.insert(w.kind)
+        }
+        return matchedKinds.count == 6
+    }
+
+    /// Applies the one-time v3.2.0 cleanup: clears legacy default widgets and enables Setup Assistant ONLY
+    /// for untouched legacy default layouts; leaves all customized layouts completely untouched!
+    public static func applyTemporaryV320DefaultCleanupIfNeeded(_ config: inout AppConfig) -> Bool {
+        guard isUntouchedLegacyDefaultLayout(config) else { return false }
+        config.profiles[0].name = "My Setup"
+        config.profiles[0].widgets = []
+        config.hasCompletedOnboarding = false
+        return true
+    }
+
+    // TODO(v3.2.1): Exterminate `makeDefaultProfile` & `isUntouchedLegacyDefaultLayout` completely in the next release!
     public static func makeDefaultProfile(
         displayName: String = "LG ULTRAWIDE",
         screenWidth: Double = 2560,
@@ -305,26 +365,37 @@ public final class ConfigStore {
 
     public func load() -> AppConfig {
         guard let data = try? Data(contentsOf: configURL) else {
-            let defaults = AppConfig()
-            save(defaults)
-            return defaults
+            // Brand-new installation: start with an empty canvas and launch the Setup Assistant!
+            let fresh = AppConfig(emptyForOnboarding: true)
+            save(fresh)
+            return fresh
         }
 
         do {
-            let decoded = try decoder.decode(AppConfig.self, from: data)
+            var decoded = try decoder.decode(AppConfig.self, from: data)
+            var shouldSave = false
+
             if let rawObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                (rawObj["schemaVersion"] as? Int ?? 1) < 3 {
                 NSLog("[ConfigStore] Migrated config.json to v3 (all credentials & layouts preserved)")
-                save(decoded)
+                shouldSave = true
             }
+
+            // TEMPORARY v3.2.0 cleanup: wipe untouched legacy LG-2560 default layout and open Setup Assistant
+            if AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&decoded) {
+                NSLog("[ConfigStore] Detected untouched legacy LG-2560 default layout — cleared widgets to launch Setup Assistant.")
+                shouldSave = true
+            }
+
+            if shouldSave { save(decoded) }
             return decoded
         } catch {
             NSLog("[ConfigStore] Decode failed (%@), creating backup and loading defaults", error.localizedDescription)
             let backup = appSupportDirectory.appendingPathComponent("config.backup.\(Int(Date().timeIntervalSince1970)).json")
             try? data.write(to: backup)
-            let defaults = AppConfig()
-            save(defaults)
-            return defaults
+            let fresh = AppConfig(emptyForOnboarding: true)
+            save(fresh)
+            return fresh
         }
     }
 

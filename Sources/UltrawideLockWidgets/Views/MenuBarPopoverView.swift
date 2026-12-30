@@ -6,6 +6,7 @@ struct MenuBarPopoverView: View {
     @ObservedObject var updater: AutoUpdater
     let onEnterStudio: () -> Void
     let onOpenSettings: () -> Void
+    let onOpenSetupAssistant: () -> Void
     let onQuit: () -> Void
 
     @State private var newTodoText: String = ""
@@ -221,7 +222,8 @@ struct MenuBarPopoverView: View {
 
             HStack {
                 Button { store.refreshAll() } label: { Label("Refresh", systemImage: "arrow.clockwise") }.controlSize(.small)
-                Button(action: onOpenSettings) { Label("Control Center…", systemImage: "gearshape") }.controlSize(.small)
+                Button(action: onOpenSetupAssistant) { Label("Setup…", systemImage: "wand.and.stars") }.controlSize(.small)
+                Button(action: onOpenSettings) { Label("Settings…", systemImage: "gearshape") }.controlSize(.small)
                 Spacer()
                 Button("Quit", role: .destructive, action: onQuit).controlSize(.small)
             }

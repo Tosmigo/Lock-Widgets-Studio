@@ -5,7 +5,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DISPLAY_NAME="Lock Widgets Studio"
 BIN_NAME="UltrawideLockWidgets"
-APP_VERSION="${APP_VERSION:-3.1.1}"
+APP_VERSION="${APP_VERSION:-3.2.0}"
 BUNDLE_ID="com.oscar.ultrawidelockwidgets"
 INSTALL_DIR="$HOME/Applications"
 APP_BUNDLE="$INSTALL_DIR/$APP_DISPLAY_NAME.app"

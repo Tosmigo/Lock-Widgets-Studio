@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var settingsWindow: NSWindow?
+    private var setupAssistantWindow: SetupAssistantWindow?
 
     nonisolated override init() {
         super.init()
@@ -85,13 +86,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         windowManager.start()
         store.start()
 
-        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.1.1"
-        NSLog("[AppDelegate] Lock Widgets Studio v%@ started. SkyLight available=%d verifiedLevel=%d space=%d widgets=%d",
+        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.2.0"
+        NSLog("[AppDelegate] Lock Widgets Studio v%@ started. SkyLight available=%d verifiedLevel=%d space=%d widgets=%d onboardingDone=%d",
               appVer,
               SkyLightOperator.shared.isAvailable ? 1 : 0,
               SkyLightOperator.shared.verifiedLevel,
               SkyLightOperator.shared.spaceID,
-              store.config.activeProfile.widgets.count)
+              store.config.activeProfile.widgets.count,
+              store.config.hasCompletedOnboarding ? 1 : 0)
+
+        // First-run (or temporary v3.2.0 untouched-legacy-default cleanup) -> launch interactive Setup Assistant!
+        if !store.config.hasCompletedOnboarding {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.openSetupAssistant(isFirstRun: true)
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -134,6 +143,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                 onOpenSettings: { [weak self] in
                     self?.popover?.performClose(nil)
                     self?.openSettingsWindow()
+                },
+                onOpenSetupAssistant: { [weak self] in
+                    self?.popover?.performClose(nil)
+                    self?.openSetupAssistant(isFirstRun: false)
                 },
                 onQuit: {
                     NSApp.terminate(nil)
@@ -186,6 +199,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                     self?.settingsWindow?.orderOut(nil)
                     NSApp.setActivationPolicy(.accessory)
                     self?.windowManager.enterStudioMode()
+                },
+                onLaunchSetupAssistant: { [weak self] in
+                    self?.settingsWindow?.orderOut(nil)
+                    NSApp.setActivationPolicy(.accessory)
+                    self?.openSetupAssistant(isFirstRun: false)
                 }
             )
         )
@@ -193,6 +211,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func openSetupAssistant(isFirstRun: Bool) {
+        if store.isStudioModeActive {
+            windowManager.exitStudioMode()
+        }
+        popover?.performClose(nil)
+        settingsWindow?.orderOut(nil)
+
+        if let existing = setupAssistantWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let panel = SetupAssistantWindow(
+            store: store,
+            screenClearManager: windowManager.screenClearManager,
+            isFirstRun: isFirstRun,
+            onFinishLive: { [weak self] in
+                self?.closeSetupAssistant()
+                self?.windowManager.syncAllPanels()
+            },
+            onFinishEnterStudio: { [weak self] in
+                self?.closeSetupAssistant()
+                self?.windowManager.syncAllPanels()
+                self?.windowManager.enterStudioMode()
+            },
+            onCancel: { [weak self] in
+                self?.closeSetupAssistant()
+                self?.windowManager.syncAllPanels()
+            }
+        )
+        setupAssistantWindow = panel
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func closeSetupAssistant() {
+        setupAssistantWindow?.orderOut(nil)
+        setupAssistantWindow?.close()
+        setupAssistantWindow = nil
     }
 
     func windowWillClose(_ notification: Notification) {

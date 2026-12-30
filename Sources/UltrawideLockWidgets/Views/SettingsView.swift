@@ -99,6 +99,7 @@ struct SettingsView: View {
     @ObservedObject var webhookServer: WebhookReceiverServer
     @ObservedObject var autoUpdater: AutoUpdater
     let onLaunchStudio: () -> Void
+    let onLaunchSetupAssistant: () -> Void
 
     @State private var selection: ControlCenterSection? = .dashboard
     @State private var sidebarSearch: String = ""
@@ -272,6 +273,25 @@ struct SettingsView: View {
                 statPill(label: "SkyLight Level", value: "\(SkyLightOperator.shared.verifiedLevel)", icon: "lock.shield.fill", color: SkyLightOperator.shared.isAvailable ? .green : .orange)
                 statPill(label: "Network", value: refreshEngine.networkSummary, icon: "wifi", color: refreshEngine.isNetworkReachable ? .green : .red)
                 statPill(label: "Profile", value: store.config.activeProfile.name, icon: "rectangle.stack.fill", color: .purple)
+            }
+
+            GroupBox("Setup Assistant") {
+                HStack(spacing: 12) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.cyan)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Personalize Screen, Colors & Integrations")
+                            .font(.system(size: 13, weight: .bold))
+                        Text("Re-run the interactive 5-step Setup Assistant anytime to try starter packs, frosted glass themes, or a fresh multi-display layout without deleting your existing profile.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Run Setup Assistant", action: onLaunchSetupAssistant)
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding(8)
             }
 
             GroupBox("Studio Editor Preferences") {

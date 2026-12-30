@@ -418,4 +418,97 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertNotEqual(reimported.id, cfg.activeProfile.id)
         XCTAssertEqual(reimported.widgets.count, cfg.activeProfile.widgets.count)
     }
+
+    func testLegacyDefaultLayoutDetectorMatchesUntouchedAndPreservesCustom() {
+        // 1. Untouched legacy LG-2560 6-widget default layout MUST be detected & cleaned up in v3.2.0
+        var untouched = AppConfig()
+        XCTAssertTrue(AppConfig.isUntouchedLegacyDefaultLayout(untouched))
+        XCTAssertTrue(AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&untouched))
+        XCTAssertTrue(untouched.activeProfile.widgets.isEmpty)
+        XCTAssertEqual(untouched.activeProfile.name, "My Setup")
+        XCTAssertFalse(untouched.hasCompletedOnboarding)
+        // Running cleanup again on now-empty profile is a no-op
+        XCTAssertFalse(AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&untouched))
+
+        // 2. Moving a single widget by 20px marks it custom -> MUST NOT delete!
+        var movedWidget = AppConfig()
+        movedWidget.hasCompletedOnboarding = true
+        movedWidget.profiles[0].widgets[0].x += 20
+        XCTAssertFalse(AppConfig.isUntouchedLegacyDefaultLayout(movedWidget))
+        XCTAssertFalse(AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&movedWidget))
+        XCTAssertEqual(movedWidget.activeProfile.widgets.count, 6)
+
+        // 3. Adding a 7th widget marks it custom -> MUST NOT delete!
+        var addedWidget = AppConfig()
+        addedWidget.hasCompletedOnboarding = true
+        addedWidget.profiles[0].widgets.append(WidgetInstance(kind: .bambuLab, x: 500, y: 100))
+        XCTAssertFalse(AppConfig.isUntouchedLegacyDefaultLayout(addedWidget))
+        XCTAssertFalse(AppConfig.applyTemporaryV320DefaultCleanupIfNeeded(&addedWidget))
+        XCTAssertEqual(addedWidget.activeProfile.widgets.count, 7)
+
+        // 4. Different display name marks it custom -> MUST NOT delete!
+        var otherScreen = AppConfig()
+        otherScreen.profiles[0].widgets[0].displayName = "Built-in Retina Display"
+        XCTAssertFalse(AppConfig.isUntouchedLegacyDefaultLayout(otherScreen))
+
+        // 5. Multiple profiles marks it custom -> MUST NOT delete!
+        var multiProfile = AppConfig()
+        multiProfile.profiles.append(LayoutProfile(name: "Work", widgets: []))
+        XCTAssertFalse(AppConfig.isUntouchedLegacyDefaultLayout(multiProfile))
+
+        // 6. Brand-new empty onboarding config starts clean with onboarding pending
+        let fresh = AppConfig(emptyForOnboarding: true)
+        XCTAssertTrue(fresh.activeProfile.widgets.isEmpty)
+        XCTAssertFalse(fresh.hasCompletedOnboarding)
+    }
+
+    func testSetupLayoutEngineFitsAllScreenSizesAndMultiMonitor() {
+        let screensToTest: [StudioScreenDescriptor] = [
+            StudioScreenDescriptor(name: "13-inch MacBook Air", frame: CGRect(x: 0, y: 0, width: 1280, height: 800)),
+            StudioScreenDescriptor(name: "16-inch MacBook Pro", frame: CGRect(x: 0, y: 0, width: 1680, height: 1050)),
+            StudioScreenDescriptor(name: "LG ULTRAWIDE", frame: CGRect(x: -2560, y: 0, width: 2560, height: 1080))
+        ]
+        let starterKinds = SetupStarterPack.allPacks[0].widgets // 6 widgets
+
+        // Single-screen tests across all 5 layout styles & all 3 display resolutions
+        for screen in screensToTest {
+            for style in SetupLayoutStyle.allCases {
+                let widgets = SetupLayoutEngine.generateWidgets(
+                    kinds: starterKinds,
+                    layoutStyle: style,
+                    screens: [screen],
+                    visibility: .both
+                )
+                if style == .blank {
+                    XCTAssertTrue(widgets.isEmpty)
+                    continue
+                }
+                XCTAssertEqual(widgets.count, starterKinds.count, "Mismatch for \(screen.name) / \(style)")
+                for w in widgets {
+                    XCTAssertEqual(w.displayName, screen.name)
+                    XCTAssertGreaterThanOrEqual(w.x, 0)
+                    XCTAssertGreaterThanOrEqual(w.y, 0)
+                    XCTAssertGreaterThanOrEqual(w.width, 160)
+                    XCTAssertGreaterThanOrEqual(w.height, 44)
+                    XCTAssertLessThanOrEqual(w.x + w.width, Double(screen.frame.width) + 0.5)
+                    XCTAssertLessThanOrEqual(w.y + w.height, Double(screen.frame.height) + 0.5)
+                }
+            }
+        }
+
+        // Multi-monitor distribution test (splits 6 widgets cleanly across 2 screens!)
+        let dual = [screensToTest[1], screensToTest[2]]
+        let dualWidgets = SetupLayoutEngine.generateWidgets(
+            kinds: starterKinds,
+            layoutStyle: .bottomCorners,
+            screens: dual,
+            visibility: .lockScreenOnly
+        )
+        XCTAssertEqual(dualWidgets.count, 6)
+        let onMBP = dualWidgets.filter { $0.displayName == "16-inch MacBook Pro" }
+        let onLG = dualWidgets.filter { $0.displayName == "LG ULTRAWIDE" }
+        XCTAssertEqual(onMBP.count, 3)
+        XCTAssertEqual(onLG.count, 3)
+        XCTAssertTrue(dualWidgets.allSatisfy { $0.visibility == .lockScreenOnly })
+    }
 }

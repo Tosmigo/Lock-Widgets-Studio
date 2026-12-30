@@ -464,8 +464,17 @@ final class WidgetStore: ObservableObject {
             config.profiles.append(newProfile)
             switchProfile(newProfile.id)
         } else {
-            var named = AppConfig.makeDefaultProfile(displayName: studioEditingDisplayName)
-            named.name = title
+            let mainScreen = NSScreen.main ?? NSScreen.screens.first
+            let desc = StudioScreenDescriptor(
+                name: mainScreen?.localizedName ?? studioEditingDisplayName,
+                frame: mainScreen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            )
+            let starterWidgets = SetupLayoutEngine.generateWidgets(
+                kinds: SetupStarterPack.allPacks[0].widgets,
+                layoutStyle: .bottomCorners,
+                screens: [desc]
+            )
+            let named = LayoutProfile(name: title, globalTheme: config.activeProfile.globalTheme, widgets: starterWidgets)
             config.profiles.append(named)
             switchProfile(named.id)
         }
@@ -483,11 +492,16 @@ final class WidgetStore: ObservableObject {
 
     func resetActiveProfileToDefault() {
         pushUndoSnapshot()
-        let def = AppConfig.makeDefaultProfile(
-            displayName: studioEditingDisplayName,
-            globalTheme: config.activeProfile.globalTheme
+        let targetScreen = NSScreen.screens.first(where: { $0.localizedName.localizedCaseInsensitiveContains(studioEditingDisplayName) }) ?? NSScreen.main ?? NSScreen.screens.first
+        let desc = StudioScreenDescriptor(
+            name: targetScreen?.localizedName ?? studioEditingDisplayName,
+            frame: targetScreen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         )
-        config.activeProfile.widgets = def.widgets
+        config.activeProfile.widgets = SetupLayoutEngine.generateWidgets(
+            kinds: SetupStarterPack.allPacks[0].widgets,
+            layoutStyle: .bottomCorners,
+            screens: [desc]
+        )
         selectedWidgetID = nil
         saveConfig(relayout: true, resyncBambu: true)
     }
